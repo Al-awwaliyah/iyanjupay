@@ -8,41 +8,60 @@ import AuthForm from "@/components/auth/AuthForm";
 import Dashboard from "@/components/Dashboard";
 import AppLockGuard from "@/components/security/AppLockGuard";
 
+
+const verifiedOnboardingUsers = new Set<string>();
+
 const Index = () => {
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
-  const [checkingOnboarding, setCheckingOnboarding] = useState(true);
-  const [onboardingComplete, setOnboardingComplete] = useState(false);
+
+  const [checkingOnboarding, setCheckingOnboarding] = useState(false);
+  const [verifiedUserId, setVerifiedUserId] = useState<string | null>(null);
+
+  const userId = user?.id ?? null;
+  const alreadyVerified = Boolean(
+    userId &&
+      (verifiedUserId === userId || verifiedOnboardingUsers.has(userId)),
+  );
 
   useEffect(() => {
     let mounted = true;
 
+    if (authLoading) return;
+
+    if (!userId) {
+      setCheckingOnboarding(false);
+      setVerifiedUserId(null);
+      return;
+    }
+
+    // A successful check is reused for this entire running app instance.
+    // In particular, do not run another request after a token refresh,
+    // a component remount, or returning from the background.
+    if (verifiedOnboardingUsers.has(userId)) {
+      setVerifiedUserId(userId);
+      setCheckingOnboarding(false);
+      return;
+    }
+
+    setCheckingOnboarding(true);
+    setVerifiedUserId(null);
+
     const checkOnboarding = async () => {
-      if (authLoading) return;
-
-      if (!user) {
-        if (mounted) {
-          setCheckingOnboarding(false);
-          setOnboardingComplete(false);
-        }
-        return;
-      }
-
-      setCheckingOnboarding(true);
-
       try {
         const { data: profile, error } = await supabase
           .from("profiles")
           .select(
             "full_name, phone_number, gender, date_of_birth, address, nin, bvn_verified",
           )
-          .eq("id", user.id)
+          .eq("id", userId)
           .maybeSingle();
 
         if (error) throw error;
         if (!mounted) return;
 
-        const profileComplete = Boolean(profile) &&
+        const profileComplete =
+          Boolean(profile) &&
           String(profile?.full_name ?? "").trim().length >= 2 &&
           String(profile?.phone_number ?? "").trim().length >= 7 &&
           Boolean(profile?.gender) &&
@@ -51,24 +70,27 @@ const Index = () => {
           String(profile?.nin ?? "").replace(/\D/g, "").length === 11;
 
         if (!profileComplete) {
-          setOnboardingComplete(false);
+          setVerifiedUserId(null);
           navigate("/onboarding", { replace: true });
           return;
         }
 
         if (profile?.bvn_verified !== true) {
-          setOnboardingComplete(false);
+          setVerifiedUserId(null);
           navigate("/onboarding/bvn", { replace: true });
           return;
         }
 
-        setOnboardingComplete(true);
+        // Cache only a fully successful verification. Incomplete profiles
+        // and network failures must be checked again on the next attempt.
+        verifiedOnboardingUsers.add(userId);
+        setVerifiedUserId(userId);
       } catch (error) {
         console.error("Unable to verify onboarding completion:", error);
         if (!mounted) return;
-        setOnboardingComplete(false);
-        // Fail closed: users must not reach the dashboard when the
-        // onboarding status cannot be confirmed.
+
+        setVerifiedUserId(null);
+        // Fail closed if the first verification cannot be confirmed.
         navigate("/onboarding", { replace: true });
       } finally {
         if (mounted) setCheckingOnboarding(false);
@@ -80,9 +102,21 @@ const Index = () => {
     return () => {
       mounted = false;
     };
-  }, [authLoading, user, navigate]);
+  }, [authLoading, userId, navigate]);
 
-  if (authLoading || (user && (checkingOnboarding || !onboardingComplete))) {
+  if (authLoading || (userId && !alreadyVerified && checkingOnboarding)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#082A63] mx-auto" />
+          <p className="mt-4 text-muted-foreground">Checking your account...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // While the first check is being scheduled, never flash the dashboard.
+  if (userId && !alreadyVerified && !checkingOnboarding) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="text-center">

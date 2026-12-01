@@ -1119,10 +1119,28 @@ function giftProduct(r: any) {
     ? fixedRecipient
     : mapped.map((x) => x.recipient);
 
+  // Topupmate may return the recipient-to-sender FX rate without the
+  // fixed sender-denomination array. In that response shape the old catalogue
+  // displayed no valid NGN price, even though checkout could calculate it.
+  // Keep exact denomination mappings authoritative, then use the provider's
+  // explicit conversion rate, and only then fall back to aligned arrays.
+  const recipientToSenderFxRate = n(pick(r, [
+    "recipientcurrencytosendercurrencyexchangerate",
+    "recipient_currency_to_sender_currency_exchange_rate",
+  ]));
+
   const senderFor = (recipient: number, index: number): number => {
     const viaMap = mapped.find((x) => x.recipient === recipient)?.sender;
-    if (viaMap) return viaMap;
-    return Number(fixedSender[index] ?? 0) || 0;
+    if (viaMap && viaMap > 0) return viaMap;
+
+    const alignedSender = Number(fixedSender[index] ?? 0);
+    if (Number.isFinite(alignedSender) && alignedSender > 0) {
+      return alignedSender;
+    }
+
+    return recipientToSenderFxRate > 0
+      ? recipient * recipientToSenderFxRate
+      : 0;
   };
 
   const logos = pick(r, ["logourls", "logo_urls", "logourl", "logo_url", "logo", "image"]);
@@ -1187,10 +1205,7 @@ function giftProduct(r: any) {
     markup_minimum_ngn: GIFT_CARD_MIN_MARKUP_NGN,
     selling_price: giftCardSellingPrice(firstPrice),
     selling_price_ngn: giftCardSellingPrice(firstPrice),
-    recipientCurrencyToSenderCurrencyExchangeRate: n(pick(r, [
-      "recipientcurrencytosendercurrencyexchangerate",
-      "recipient_currency_to_sender_currency_exchange_rate",
-    ])),
+    recipientCurrencyToSenderCurrencyExchangeRate: recipientToSenderFxRate,
     raw: r,
     status: s(pick(r, ["status"]) ?? "ACTIVE"),
   };

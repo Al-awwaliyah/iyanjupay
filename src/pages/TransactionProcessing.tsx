@@ -652,6 +652,49 @@ const TransactionProcessingPage = (
   const executionStartedRef = useRef(false);
   const mountedRef = useRef(true);
 
+  // Persist the one-shot submission state across native WebView recreation.
+  // A page reload must never submit the same transfer/bill purchase again.
+  const transactionStorageKey = idempotencyKey
+    ? `iyanjupay:transaction:${idempotencyKey}`
+    : "";
+
+  const readStoredTransaction = (): {
+    state: "submitted" | "completed";
+    status?: TransactionStatus;
+    result?: TransactionResult | null;
+    updatedAt?: number;
+  } | null => {
+    if (!transactionStorageKey) return null;
+    try {
+      const raw = localStorage.getItem(transactionStorageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.state === "submitted" || parsed?.state === "completed") {
+        return parsed;
+      }
+    } catch {
+      // Treat unreadable storage as unavailable; server idempotency remains
+      // the final protection for a request that already reached the backend.
+    }
+    return null;
+  };
+
+  const writeStoredTransaction = (value: {
+    state: "submitted" | "completed";
+    status?: TransactionStatus;
+    result?: TransactionResult | null;
+  }) => {
+    if (!transactionStorageKey) return;
+    try {
+      localStorage.setItem(
+        transactionStorageKey,
+        JSON.stringify({ ...value, updatedAt: Date.now() }),
+      );
+    } catch {
+      // Continue; the in-memory guard still protects this mounted page.
+    }
+  };
+
   useEffect(() => {
     return () => {
       mountedRef.current = false;
@@ -1056,6 +1099,12 @@ const TransactionProcessingPage = (
           service: isBill ? details?.service : undefined,
         });
 
+        // Write before sending. If the app is backgrounded or its WebView is
+        // killed after the provider receives the request, the next mount will
+        // show the existing transaction as awaiting confirmation instead of
+        // charging the customer again.
+        writeStoredTransaction({ state: "submitted" });
+
         const { data, error } = await supabase.functions.invoke(
           functionName,
           { body },
@@ -1089,6 +1138,12 @@ const TransactionProcessingPage = (
             "Transaction returned an unsuccessful response:",
             response,
           );
+
+          writeStoredTransaction({
+            state: "completed",
+            status: "failed",
+            result: response,
+          });
 
           if (mountedRef.current) {
             setResult(response);
@@ -1124,6 +1179,12 @@ const TransactionProcessingPage = (
 
         if (!mountedRef.current) return;
 
+        writeStoredTransaction({
+          state: "completed",
+          status: finalStatus,
+          result: finalResponse,
+        });
+
         setResult(finalResponse);
         setStatus(finalStatus);
         setSubmitting(false);
@@ -1143,8 +1204,12 @@ const TransactionProcessingPage = (
 
         if (!mountedRef.current) return;
 
+        // A transport error does not prove the provider rejected the request.
+        // Keep the persisted "submitted" marker and report pending so a user
+        // cannot accidentally create a second transfer by retrying.
+        writeStoredTransaction({ state: "submitted" });
         setResult(null);
-        setStatus("failed");
+        setStatus("pending");
         setSubmitting(false);
 
         const rawSafe =
@@ -1185,11 +1250,47 @@ const TransactionProcessingPage = (
 
     if (executionStartedRef.current) return;
 
+    const previousAttempt = readStoredTransaction();
+    if (previousAttempt) {
+      executionStartedRef.current = true;
+
+      if (previousAttempt.state === "completed") {
+        setResult(previousAttempt.result ?? null);
+        setStatus(previousAttempt.status ?? "pending");
+        setSubmitting(false);
+        return;
+      }
+
+      setStatus("pending");
+      setSubmitting(false);
+      setErrorMessage(
+        "This transaction was already submitted. We are avoiding another charge while its final status is confirmed. Check your transaction history before taking any further action.",
+      );
+      return;
+    }
+
     void executeTransaction();
   }, [executeTransaction, hasTransactionPayload, navigate]);
 
   const handleRetry = async () => {
     if (retrying) return;
+
+    const previousAttempt = readStoredTransaction();
+    if (previousAttempt?.state === "submitted") {
+      setErrorMessage(
+        "This transaction may already have reached the provider. Check your transaction history or contact support before trying again.",
+      );
+      return;
+    }
+
+    // Only an explicitly completed failure can be retried from this screen.
+    if (transactionStorageKey) {
+      try {
+        localStorage.removeItem(transactionStorageKey);
+      } catch {
+        // The request still uses its original idempotency key.
+      }
+    }
 
     setRetrying(true);
     executionStartedRef.current = false;

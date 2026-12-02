@@ -1541,11 +1541,12 @@ async function catalog(service: string, b: O) {
 
       const customerPrice = giftCardSellingPrice(senderPrice);
 
-      // Match the displayed FX rate to the actual customer charge (including
-      // the configured markup/minimum), not the provider wholesale rate.
+      // FX is a currency conversion rate, not the customer's all-in retail
+      // price. Keep the provider's NGN conversion separate from the markup
+      // (which is already included in customerPrice and checkout).
       const effectiveFxRate =
         recipient > 0
-          ? Number((customerPrice / recipient).toFixed(6))
+          ? Number((senderPrice / recipient).toFixed(6))
           : 0;
 
       items.push({

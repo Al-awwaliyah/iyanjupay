@@ -2485,18 +2485,25 @@ function ServicePaymentBillFlow({
     );
 
   const getGiftCardFxRate = (item: Item | null | undefined): number => {
-    // Show the effective rate the customer actually pays. Provider FX fields
-    // describe the wholesale conversion and can be missing, stale, or expressed
-    // in a different sender-currency unit. The customer-facing NGN price is the
-    // authoritative amount used by checkout, including the disclosed markup.
+    // Display the supplier's currency conversion only. Retail markup and
+    // minimum fees are included in the payable NGN amount, not the FX rate.
+    const explicitRate = num(
+      item?.fx_rate_usd_ngn ??
+        item?.fx_rate ??
+        item?.exchange_rate ??
+        item?.exchangeRate
+    );
+    if (explicitRate > 0) return explicitRate;
+
     const recipient = getGiftCardRecipientAmount(item);
-    const customerPriceNgn = getGiftCardCustomerPriceNgn(item);
-
-    if (recipient > 0 && customerPriceNgn > 0) {
-      return customerPriceNgn / recipient;
-    }
-
-    return 0;
+    const providerPriceNgn = num(
+      item?.provider_price_ngn ??
+        item?.provider_price ??
+        item?.providerPrice
+    );
+    return recipient > 0 && providerPriceNgn > 0
+      ? providerPriceNgn / recipient
+      : 0;
   };
 
   const handleItemSelect = (

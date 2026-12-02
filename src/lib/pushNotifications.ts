@@ -156,13 +156,34 @@ function markWebPushMigrationComplete(): void {
 /**
  * Returns whether browser Web Push is available.
  */
+function isIosDevice(): boolean {
+  return typeof navigator !== "undefined" &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+}
+
+/**
+ * iOS Safari only exposes Web Push to web apps installed on the Home Screen
+ * (iOS/iPadOS 16.4+). A normal Safari tab cannot request push permission.
+ */
+function isInstalledWebApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const standalone = (window.navigator as Navigator & { standalone?: boolean }).standalone;
+  return standalone === true ||
+    window.matchMedia?.("(display-mode: standalone)").matches === true;
+}
+
 export function isWebPushSupported(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "serviceWorker" in navigator &&
-    "PushManager" in window &&
-    "Notification" in window
-  );
+  if (
+    typeof window === "undefined" ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window) ||
+    !("Notification" in window) ||
+    !window.isSecureContext
+  ) return false;
+
+  if (isIosDevice() && !isInstalledWebApp()) return false;
+  return true;
 }
 
 /**
@@ -303,8 +324,16 @@ async function upsertWebSubscription(): Promise<boolean> {
       return false;
     }
 
-    const registration =
-      await navigator.serviceWorker.ready;
+    let registration =
+      await navigator.serviceWorker.getRegistration();
+
+    if (!registration) {
+      // Vite PWA registers the root worker; explicitly register if the
+      // application has not completed its initial registration yet.
+      registration = await navigator.serviceWorker.register("/sw.js");
+    }
+
+    registration = await navigator.serviceWorker.ready;
 
     let subscription =
       await registration.pushManager.getSubscription();
@@ -410,9 +439,12 @@ async function upsertWebSubscription(): Promise<boolean> {
  */
 export async function requestWebPushPermission() {
   if (!isWebPushSupported()) {
+    const iosHomeScreenRequired = isIosDevice() && !isInstalledWebApp();
     return {
       enabled: false,
-      reason: "unsupported" as const,
+      reason: iosHomeScreenRequired
+        ? ("ios_home_screen_required" as const)
+        : ("unsupported" as const),
     };
   }
 

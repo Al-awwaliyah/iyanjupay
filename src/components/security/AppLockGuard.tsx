@@ -68,8 +68,7 @@ export default function AppLockGuard({
   }, []);
 
   useEffect(() => {
-    // Do not clear the persisted lock while Supabase is still restoring
-    // the session; doing so would let a hard refresh bypass the lock.
+    // Keep the persisted lock intact while Supabase restores the session.
     if (authLoading) return;
 
     if (!user) {
@@ -78,8 +77,8 @@ export default function AppLockGuard({
       return;
     }
 
-    // Re-evaluate after auth restoration, including a hard refresh.
-    if (shouldLockOnReturn()) setLocked(true);
+    // Re-evaluate after auth restoration. A previous successful unlock is
+    // not persisted as a lock and must not trigger a forced page reload.
 
     const recordBackgroundTime = () => {
       if (!readEnabled()) return;
@@ -113,9 +112,6 @@ export default function AppLockGuard({
     };
 
     const onPageShow = () => handleForeground();
-    const onBeforeUnload = () => {
-      if (readEnabled()) setPersistedLock(true);
-    };
     const onManualLock = () => lock();
     const onStorage = (event: StorageEvent) => {
       if (event.key === ENABLED_KEY || event.key === BIOMETRIC_KEY) {
@@ -132,7 +128,6 @@ export default function AppLockGuard({
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
-    window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener(MANUAL_LOCK_EVENT, onManualLock);
     window.addEventListener("storage", onStorage);
 
@@ -140,7 +135,6 @@ export default function AppLockGuard({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
-      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener(MANUAL_LOCK_EVENT, onManualLock);
       window.removeEventListener("storage", onStorage);
     };

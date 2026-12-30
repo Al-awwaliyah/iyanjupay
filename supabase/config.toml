@@ -37,3 +37,6 @@ verify_jwt = true
 
 [functions.topupmate-cards]
 verify_jwt = true
+
+[functions.whatsapp-webhook]
+verify_jwt = false

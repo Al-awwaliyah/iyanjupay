@@ -1,29 +1,37 @@
 
+import { adminClient } from "../_shared/auth.ts";
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type, x-hub-signature-256",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Content-Type": "application/json",
 };
 
-function response(
-  body: string,
+function jsonResponse(
+  body: Record<string, unknown>,
   status = 200,
-  contentType = "text/plain",
 ) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: corsHeaders,
+  });
+}
+
+function textResponse(body: string, status = 200) {
   return new Response(body, {
     status,
     headers: {
-      ...corsHeaders,
-      "Content-Type": contentType,
+      "Access-Control-Allow-Origin": "*",
+      "Content-Type": "text/plain",
     },
   });
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const aBytes = encoder.encode(a);
-  const bBytes = encoder.encode(b);
+function safeEqual(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a);
+  const bBytes = new TextEncoder().encode(b);
 
   if (aBytes.length !== bBytes.length) return false;
 
@@ -34,12 +42,6 @@ function constantTimeEqual(a: string, b: string): boolean {
   }
 
   return difference === 0;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 async function verifyMetaSignature(
@@ -67,17 +69,38 @@ async function verifyMetaSignature(
     encoder.encode(rawBody),
   );
 
-  const expected = `sha256=${toHex(new Uint8Array(digest))}`;
+  const expected =
+    "sha256=" +
+    Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
 
-  return constantTimeEqual(signature, expected);
+  return safeEqual(signature, expected);
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return new Response("ok", {
+      status: 200,
+      headers: corsHeaders,
+    });
   }
 
-  // Meta webhook subscription verification.
+  // ---------------------------------------------------------
+  // META WEBHOOK SUBSCRIPTION VERIFICATION
+  // ---------------------------------------------------------
+
   if (req.method === "GET") {
     const url = new URL(req.url);
 
@@ -89,31 +112,53 @@ Deno.serve(async (req: Request) => {
 
     if (!verifyToken) {
       console.error("WHATSAPP_VERIFY_TOKEN is not configured.");
-      return response("Webhook configuration error", 500);
+      return textResponse("Webhook configuration error", 500);
     }
 
     if (
       mode === "subscribe" &&
       token &&
       challenge &&
-      constantTimeEqual(token, verifyToken)
+      safeEqual(token, verifyToken)
     ) {
-      return response(challenge);
+      return textResponse(challenge, 200);
     }
 
-    return response("Forbidden", 403);
+    return textResponse("Forbidden", 403);
   }
 
-  if (req.method === "POST") {
+  if (req.method !== "POST") {
+    return jsonResponse({
+      success: false,
+      error: "Method not allowed",
+    }, 405);
+  }
+
+  try {
+    // -------------------------------------------------------
+    // VERIFY META SIGNATURE
+    // -------------------------------------------------------
+
     const appSecret = Deno.env.get("META_APP_SECRET");
 
     if (!appSecret) {
       console.error("META_APP_SECRET is not configured.");
-      return response("Webhook configuration error", 500);
+
+      return jsonResponse({
+        success: false,
+        error: "Webhook verification is unavailable",
+      }, 503);
     }
 
-    // Read the raw body before parsing so the signature is verified correctly.
+    // Read the original body before parsing.
     const rawBody = await req.text();
+
+    if (!rawBody) {
+      return jsonResponse({
+        success: false,
+        error: "Empty webhook payload",
+      }, 400);
+    }
 
     const signature = req.headers.get("x-hub-signature-256");
 
@@ -124,23 +169,113 @@ Deno.serve(async (req: Request) => {
     );
 
     if (!validSignature) {
-      return response("Invalid signature", 401);
+      return jsonResponse({
+        success: false,
+        error: "Invalid webhook signature",
+      }, 401);
     }
 
-    // Validate JSON, but do not process or discard events yet.
+    // -------------------------------------------------------
+    // VALIDATE PAYLOAD
+    // -------------------------------------------------------
+
+    let payload: unknown;
+
     try {
-      JSON.parse(rawBody);
+      payload = JSON.parse(rawBody);
     } catch {
-      return response("Invalid JSON", 400);
+      return jsonResponse({
+        success: false,
+        error: "Invalid JSON payload",
+      }, 400);
     }
 
-    // Intentionally unavailable until durable event storage is implemented.
-    // Do not register this endpoint for production message processing yet.
-    return response(
-      "Webhook signature verified, but event storage is not configured yet.",
-      503,
-    );
-  }
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload)
+    ) {
+      return jsonResponse({
+        success: false,
+        error: "Invalid webhook payload structure",
+      }, 400);
+    }
 
-  return response("Method not allowed", 405);
+    // -------------------------------------------------------
+    // GENERATE IDEMPOTENCY HASH
+    // -------------------------------------------------------
+
+    const payloadHash = await sha256Hex(rawBody);
+
+    // -------------------------------------------------------
+    // PERSIST EVENT
+    // -------------------------------------------------------
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get(
+      "SUPABASE_SERVICE_ROLE_KEY",
+    );
+
+    if (!supabaseUrl || !serviceRoleKey) {
+      console.error("Supabase server configuration is missing.");
+
+      return jsonResponse({
+        success: false,
+        error: "Event storage is unavailable",
+      }, 503);
+    }
+
+    const supabase = adminClient();
+
+    const { data, error } = await supabase
+      .from("whatsapp_webhook_events")
+      .upsert(
+        {
+          provider: "meta_whatsapp",
+          payload_hash: payloadHash,
+          payload,
+        },
+        {
+          onConflict: "payload_hash",
+          ignoreDuplicates: true,
+        },
+      )
+      .select("id");
+
+    if (error) {
+      console.error(
+        "WhatsApp event persistence failed:",
+        error.message,
+      );
+
+      return jsonResponse({
+        success: false,
+        error: "Webhook event could not be safely stored",
+      }, 503);
+    }
+
+    // An empty result means the unique payload hash already existed.
+    const duplicateDelivery = !data || data.length === 0;
+
+    // -------------------------------------------------------
+    // ACKNOWLEDGE META
+    // -------------------------------------------------------
+
+    return jsonResponse({
+      success: true,
+      stored: !duplicateDelivery,
+      duplicate_delivery: duplicateDelivery,
+      message: duplicateDelivery
+        ? "Duplicate delivery already recorded"
+        : "Webhook event safely recorded",
+    }, 200);
+
+  } catch (error) {
+    console.error("WhatsApp webhook receiver error:", error);
+
+    return jsonResponse({
+      success: false,
+      error: "Webhook receiver failed",
+    }, 503);
+  }
 });

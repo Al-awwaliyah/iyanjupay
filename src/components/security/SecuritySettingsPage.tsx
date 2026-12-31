@@ -7,11 +7,6 @@ import {
   Bell,
   ShieldCheck,
   Loader2,
-  MessageCircle,
-  Copy,
-  Check,
-  Clock,
-  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +27,6 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Capacitor } from "@capacitor/core";
-import { supabase } from "@/integrations/supabase/client";
 import {
   checkBiometricAvailability,
   authenticateWithBiometric,
@@ -78,12 +72,6 @@ export default function SecuritySettingsPage({
     () => localStorage.getItem(PUSH_ENABLED_KEY) === "true"
   );
   const [working, setWorking] = useState(false);
-
-  // WhatsApp pairing state
-  const [pairingCode, setPairingCode] = useState<string | null>(null);
-  const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null);
-  const [pairingLoading, setPairingLoading] = useState(false);
-  const [pairingNow, setPairingNow] = useState(Date.now());
 
   const loadBiometricStatus = useCallback(async () => {
     setLoadingBiometric(true);
@@ -152,109 +140,6 @@ export default function SecuritySettingsPage({
 
     void loadPushStatus();
   }, []);
-
-  // Keep the pairing-code countdown current and expire the displayed code.
-  useEffect(() => {
-    if (!pairingExpiresAt) return;
-
-    const timer = window.setInterval(() => {
-      const currentTime = Date.now();
-      setPairingNow(currentTime);
-
-      if (currentTime >= new Date(pairingExpiresAt).getTime()) {
-        setPairingCode(null);
-        setPairingExpiresAt(null);
-        window.clearInterval(timer);
-      }
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [pairingExpiresAt]);
-
-  const generateWhatsAppPairingCode = async () => {
-    setPairingLoading(true);
-    setPairingCode(null);
-    setPairingExpiresAt(null);
-
-    try {
-      // Supabase automatically supplies the current authenticated session.
-      const { data, error } = await supabase.functions.invoke(
-        "whatsapp-create-pairing-code",
-        {
-          method: "POST",
-        }
-      );
-
-      if (error) {
-        throw error;
-      }
-
-      if (
-        !data?.success ||
-        typeof data.code !== "string" ||
-        typeof data.expires_at !== "string"
-      ) {
-        throw new Error(
-          data?.error || "The pairing code could not be generated."
-        );
-      }
-
-      setPairingCode(data.code);
-      setPairingExpiresAt(data.expires_at);
-      setPairingNow(Date.now());
-
-      toast({
-        title: "WhatsApp pairing code generated",
-        description: "Your code is valid for five minutes.",
-      });
-    } catch (error: any) {
-      console.error("WhatsApp pairing-code generation failed:", error);
-
-      toast({
-        title: "Unable to generate pairing code",
-        description:
-          error?.message ||
-          "Please check your connection and try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setPairingLoading(false);
-    }
-  };
-
-  const copyWhatsAppPairingCode = async () => {
-    if (!pairingCode) return;
-
-    try {
-      await navigator.clipboard.writeText(pairingCode);
-
-      toast({
-        title: "Pairing code copied",
-        description: "You can now send it to the IyanjuPay WhatsApp bot.",
-      });
-    } catch {
-      toast({
-        title: "Unable to copy code",
-        description: "Please select and copy the code manually.",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const remainingSeconds = pairingExpiresAt
-    ? Math.max(
-        0,
-        Math.ceil(
-          (new Date(pairingExpiresAt).getTime() - pairingNow) / 1000
-        )
-      )
-    : 0;
-
-  const formattedCountdown = `${Math.floor(remainingSeconds / 60)
-    .toString()
-    .padStart(2, "0")}:${(remainingSeconds % 60)
-    .toString()
-    .padStart(2, "0")}`;
 
   const toggleBiometric = async (enabled: boolean) => {
     if (!enabled) {
@@ -420,103 +305,6 @@ export default function SecuritySettingsPage({
             Security & Notifications
           </h1>
         </div>
-
-        {/* WhatsApp Account Linking */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <MessageCircle className="h-5 w-5 text-green-600" />
-              WhatsApp Account Linking
-            </CardTitle>
-            <CardDescription>
-              Securely connect your IyanjuPay account to WhatsApp.
-              You can use a different WhatsApp number from the phone
-              number registered on your IyanjuPay account.
-            </CardDescription>
-          </CardHeader>
-
-          <CardContent className="space-y-4">
-            <div className="rounded-lg border border-green-200 bg-green-50 p-3">
-              <p className="text-sm text-green-900">
-                Generate a one-time pairing code here, then send it
-                to the official IyanjuPay WhatsApp account to link
-                your account.
-              </p>
-            </div>
-
-            {pairingCode ? (
-              <div className="space-y-4 rounded-xl border bg-muted/30 p-4">
-                <div className="text-center">
-                  <p className="text-sm font-medium text-muted-foreground">
-                    Your WhatsApp pairing code
-                  </p>
-
-                  <p className="my-3 text-3xl font-bold tracking-[0.3em] tabular-nums">
-                    {pairingCode}
-                  </p>
-
-                  <div className="flex items-center justify-center gap-2 text-sm text-amber-700">
-                    <Clock className="h-4 w-4" />
-                    <span>
-                      Expires in {formattedCountdown}
-                    </span>
-                  </div>
-                </div>
-
-                <Button
-                  className="w-full"
-                  onClick={copyWhatsAppPairingCode}
-                >
-                  <Copy className="mr-2 h-4 w-4" />
-                  Copy pairing code
-                </Button>
-
-                <p className="text-center text-xs text-muted-foreground">
-                  This code can only be used once. Do not share it
-                  with anyone other than the IyanjuPay WhatsApp bot.
-                </p>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-dashed p-4 text-center">
-                <MessageCircle className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
-
-                <p className="text-sm text-muted-foreground">
-                  {pairingExpiresAt
-                    ? "Your previous pairing code has expired."
-                    : "Your WhatsApp account has not been linked through this screen yet."}
-                </p>
-              </div>
-            )}
-
-            <Button
-              className="w-full"
-              onClick={generateWhatsAppPairingCode}
-              disabled={pairingLoading}
-            >
-              {pairingLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Generating code...
-                </>
-              ) : pairingCode ? (
-                <>
-                  <RefreshCw className="mr-2 h-4 w-4" />
-                  Generate another code
-                </>
-              ) : (
-                <>
-                  <MessageCircle className="mr-2 h-4 w-4" />
-                  Generate WhatsApp pairing code
-                </>
-              )}
-            </Button>
-
-            <p className="text-xs text-muted-foreground">
-              Pairing codes expire after five minutes. Generating
-              another code invalidates the previous unused code.
-            </p>
-          </CardContent>
-        </Card>
 
         <Card>
           <CardHeader>

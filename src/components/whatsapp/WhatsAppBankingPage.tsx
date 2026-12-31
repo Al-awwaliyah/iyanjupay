@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import {
+  ArrowLeft,
   MessageCircle,
   ShieldCheck,
   Copy,
@@ -23,7 +24,13 @@ interface LinkStatus {
   updated_at: string | null;
 }
 
-export default function WhatsAppBankingPage() {
+interface WhatsAppBankingPageProps {
+  onBack: () => void;
+}
+
+export default function WhatsAppBankingPage({
+  onBack,
+}: WhatsAppBankingPageProps) {
   const [status, setStatus] = useState<LinkStatus>({
     linked: false,
     whatsapp_last_four: null,
@@ -215,6 +222,13 @@ export default function WhatsAppBankingPage() {
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6 pb-10">
+      <button
+        onClick={onBack}
+        className="inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors hover:bg-muted"
+      >
+      <ArrowLeft className="h-4 w-4" />
+        Back to My Profile
+      </button>
       <div className="space-y-2">
         <div className="flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-green-500/10">

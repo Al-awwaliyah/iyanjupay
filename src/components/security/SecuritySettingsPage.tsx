@@ -514,8 +514,6 @@ export default function SecuritySettingsPage({
             <p className="text-xs text-muted-foreground">
               Pairing codes expire after five minutes. Generating
               another code invalidates the previous unused code.
-              Linking WhatsApp does not authorize payments or
-              transactions.
             </p>
           </CardContent>
         </Card>
@@ -526,10 +524,6 @@ export default function SecuritySettingsPage({
               <Fingerprint className="h-5 w-5" />
               Biometric Authentication
             </CardTitle>
-            <CardDescription>
-              Use Face ID, fingerprint, Windows Hello, or your device's
-              supported secure verification to protect IyanjuPay.
-            </CardDescription>
           </CardHeader>
 
           <CardContent className="space-y-4">
@@ -680,22 +674,12 @@ export default function SecuritySettingsPage({
                 disabled={working}
               />
             </div>
-
-            <p className="text-xs text-slate-500">
-              Push delivery also requires VAPID credentials and the Supabase
-              push function/webhook to be configured for production.
-            </p>
           </CardContent>
         </Card>
 
         <Card className="border-blue-200 bg-blue-50/50">
           <CardContent className="flex gap-3 p-4">
             <ShieldCheck className="mt-0.5 h-5 w-5 text-blue-700" />
-            <p className="text-sm text-blue-900">
-              Your biometric data stays with your device. IyanjuPay receives
-              a cryptographic authentication result from the device's secure
-              authenticator.
-            </p>
           </CardContent>
         </Card>
       </div>

@@ -1,8 +1,6 @@
 
 import React from "react";
-
 import { useAuth } from "@/hooks/useAuth";
-
 import {
   ChevronRight,
   CreditCard,
@@ -26,6 +24,7 @@ interface MePageProps {
   onPaymentPinClick: () => void;
   onDisputesClick: () => void;
   onSecurityClick: () => void;
+  onWhatsAppBankingClick: () => void;
   inspectionMode?: boolean;
   inspectionUserName?: string;
   inspectionUserEmail?: string | null;
@@ -41,23 +40,20 @@ const MePage = ({
   onPaymentPinClick,
   onDisputesClick,
   onSecurityClick,
+  onWhatsAppBankingClick,
   inspectionMode = false,
   inspectionUserName,
   inspectionUserEmail,
   inspectionUserCreatedAt,
 }: MePageProps) => {
-  const {
-    user: authenticatedUser,
-    signOut,
-  } = useAuth();
+  const { user: authenticatedUser, signOut } = useAuth();
 
   const user =
     inspectionMode && authenticatedUser
       ? {
           ...authenticatedUser,
           email: inspectionUserEmail ?? null,
-          created_at:
-            inspectionUserCreatedAt ?? undefined,
+          created_at: inspectionUserCreatedAt ?? undefined,
           user_metadata: {
             ...authenticatedUser.user_metadata,
             full_name: inspectionUserName || "Customer",
@@ -118,6 +114,12 @@ const MePage = ({
       onClick: onTransactionLimitClick,
     },
     {
+      icon: MessageCircle,
+      title: "WhatsApp Banking",
+      description: "Connect and manage your WhatsApp banking",
+      onClick: onWhatsAppBankingClick,
+    },
+    {
       icon: ShieldCheck,
       title: "Security & Notifications",
       description: "Biometrics, app lock and push alerts",
@@ -132,17 +134,18 @@ const MePage = ({
   ];
 
   return (
-    <main data-iyj-me-root="true"
-      className="iyanjupay-dashboard iyanjupay-me-page min-h-[calc(100dvh-5rem)] px-4 pb-8 pt-6 transition-colors duration-200 sm:px-5">
+    <main
+      data-iyj-me-root="true"
+      className="iyanjupay-dashboard iyanjupay-me-page min-h-[calc(100dvh-5rem)] px-4 pb-8 pt-6 transition-colors duration-200 sm:px-5"
+    >
       <div className="mx-auto w-full max-w-md">
-
-        {/* Page heading */}
-        <h1 data-iyj-me-heading="true"
-          className="mb-6 text-center text-[20px] font-bold tracking-tight">
+        <h1
+          data-iyj-me-heading="true"
+          className="mb-6 text-center text-[20px] font-bold tracking-tight"
+        >
           My Profile
         </h1>
 
-        {/* Profile information */}
         <section className="mb-7 flex flex-col items-center text-center">
           <div className="relative mb-3 h-[88px] w-[88px] rounded-full bg-[#e9e5ff] p-1 ring-2 ring-[#d7d0ff] dark:bg-[#211b3c] dark:ring-[#393052]">
             <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#ded8ff] dark:bg-[#30264d]">
@@ -186,7 +189,6 @@ const MePage = ({
           </span>
         </section>
 
-        {/* Eight menu items */}
         <nav
           aria-label="Profile menu"
           data-iyj-me-menu="true"
@@ -208,20 +210,20 @@ const MePage = ({
                 }`}
               >
                 <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[11px] bg-[#f0edff] text-[#4932a5] transition-colors group-hover:bg-[#e8e2ff] dark:bg-[#30264d] dark:text-[#c4b5fd] dark:group-hover:bg-[#3b305c]">
-                  <Icon
-                    className="h-[16px] w-[16px]"
-                    strokeWidth={1.8}
-                  />
+                  <Icon className="h-[16px] w-[16px]" strokeWidth={1.8} />
                 </span>
 
                 <span className="min-w-0 flex-1">
-                  <span data-iyj-me-menu-title="true"
-                    className="block truncate text-[12px] font-semibold leading-5">
+                  <span
+                    data-iyj-me-menu-title="true"
+                    className="block truncate text-[12px] font-semibold leading-5"
+                  >
                     {item.title}
                   </span>
-
-                  <span data-iyj-me-menu-description="true"
-                    className="mt-0.5 block truncate text-[10px] font-normal leading-4">
+                  <span
+                    data-iyj-me-menu-description="true"
+                    className="mt-0.5 block truncate text-[10px] font-normal leading-4"
+                  >
                     {item.description}
                   </span>
                 </span>
@@ -232,10 +234,11 @@ const MePage = ({
           })}
         </nav>
 
-        {/* Sign out */}
         {!inspectionMode && (
-          <div data-iyj-me-signout="true"
-            className="mt-5 overflow-hidden rounded-2xl border px-3 transition-colors duration-200">
+          <div
+            data-iyj-me-signout="true"
+            className="mt-5 overflow-hidden rounded-2xl border px-3 transition-colors duration-200"
+          >
             <button
               type="button"
               onClick={signOut}
@@ -244,21 +247,18 @@ const MePage = ({
               <span className="flex h-[32px] w-[32px] items-center justify-center rounded-[10px] bg-red-50 dark:bg-[#40202d]">
                 <LogOut className="h-[15px] w-[15px]" />
               </span>
-
               <span className="flex-1 text-[12px] font-semibold">
                 Sign Out
               </span>
-
               <ChevronRight className="h-[15px] w-[15px] text-red-300 dark:text-[#c97886]" />
             </button>
           </div>
         )}
 
-        {/* Administrator inspection notice */}
         {inspectionMode && (
           <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-3 text-[11px] leading-5 text-amber-950 dark:border-[#70501f] dark:bg-[#302514] dark:text-[#ffdf9b]">
-            Read-only customer inspection. Signing out is
-            disabled to protect your administrator session.
+            Read-only customer inspection. Signing out is disabled to protect
+            your administrator session.
           </div>
         )}
       </div>

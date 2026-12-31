@@ -9,17 +9,29 @@ const corsHeaders = {
   "Content-Type": "application/json",
 };
 
+const APP_URL = "https://iyanjupay.vercel.app";
+
+const SERVICES = [
+  { key: "1", type: "airtime", label: "Airtime" },
+  { key: "2", type: "data", label: "Data" },
+  { key: "3", type: "electricity", label: "Electricity" },
+  { key: "4", type: "cable", label: "Cable TV" },
+  { key: "5", type: "education", label: "Education PINs" },
+  { key: "6", type: "recharge-card", label: "Recharge Cards" },
+  { key: "7", type: "send-money", label: "Send Money" },
+] as const;
+
 function jsonResponse(
   body: Record<string, unknown>,
   status = 200,
-) {
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: corsHeaders,
   });
 }
 
-function textResponse(body: string, status = 200) {
+function textResponse(body: string, status = 200): Response {
   return new Response(body, {
     status,
     headers: {
@@ -127,6 +139,7 @@ async function sendWhatsAppText(
 
   if (!response.ok) {
     console.error("WhatsApp message sending failed:", result);
+
     throw new Error(
       result?.error?.message ||
         "WhatsApp message could not be sent.",
@@ -155,24 +168,32 @@ async function handlePairingCode(
   );
 
   if (error) {
-    console.error("WhatsApp pairing verification failed:", error.message);
+    console.error(
+      "WhatsApp pairing verification failed:",
+      error.message,
+    );
+
     throw new Error("Pairing verification could not be completed.");
   }
 
-  const result = Array.isArray(data) ? data[0]?.result : undefined;
+  const result = Array.isArray(data)
+    ? data[0]?.result
+    : undefined;
 
   switch (result) {
     case "linked":
       return (
-        "🎉 Your WhatsApp account has been successfully linked to IyanjuPay!\n\n" +
-        "You can now continue using your WhatsApp account for IyanjuPay services.\n\n" +
-        "For your security, linking your WhatsApp does not authorize payments or wallet transactions."
+        "🎉 *Your WhatsApp account is connected!*\n\n" +
+        "Your WhatsApp number has been successfully linked to IyanjuPay.\n\n" +
+        "You can now access the WhatsApp Banking menu.\n\n" +
+        "Reply MENU to see available services.\n\n" +
+        "For your security, linking WhatsApp does not authorise payments or wallet transactions."
       );
 
     case "expired":
       return (
         "⏰ This pairing code has expired.\n\n" +
-        "Open your IyanjuPay app, generate a new WhatsApp pairing code, and send it here."
+        "Open your IyanjuPay app, generate a new WhatsApp pairing code and send it here."
       );
 
     case "used":
@@ -209,6 +230,293 @@ async function handlePairingCode(
   }
 }
 
+async function getWhatsAppCustomer(
+  supabase: ReturnType<typeof adminClient>,
+  whatsappId: string,
+): Promise<{ user_id: string } | null> {
+  const { data, error } = await supabase
+    .from("whatsapp_customer_links")
+    .select("user_id")
+    .eq("whatsapp_id", whatsappId)
+    .maybeSingle();
+
+  if (error) {
+    console.error(
+      "WhatsApp customer lookup failed:",
+      error.message,
+    );
+
+    throw new Error("Account lookup is temporarily unavailable.");
+  }
+
+  return data ?? null;
+}
+
+function mainMenu(linked: boolean): string {
+  return (
+    "👋 *Welcome to IyanjuPay Banking*\n\n" +
+    "Your digital banking and payments assistant.\n\n" +
+    "*AVAILABLE SERVICES*\n\n" +
+    "1️⃣ Airtime\n" +
+    "2️⃣ Data\n" +
+    "3️⃣ Electricity\n" +
+    "4️⃣ Cable TV\n" +
+    "5️⃣ Education PINs\n" +
+    "6️⃣ Recharge Cards\n" +
+    "7️⃣ Send Money\n\n" +
+    "*ACCOUNT SERVICES*\n\n" +
+    "BALANCE — View wallet balance\n" +
+    "HISTORY — Recent transactions\n" +
+    "HELP — Help and support\n" +
+    "LINK — Connect your account\n" +
+    "MENU — Show this menu\n\n" +
+    (linked
+      ? "✅ Your WhatsApp number is connected to IyanjuPay."
+      : "⚠️ Your WhatsApp number is not connected yet. Send LINK to connect.") +
+    "\n\nReply with a number or service name to continue."
+  );
+}
+
+function getServiceSelection(command: string) {
+  const aliases: Record<string, string> = {
+    airtime: "airtime",
+    "buy airtime": "airtime",
+
+    data: "data",
+    "buy data": "data",
+
+    electricity: "electricity",
+    power: "electricity",
+    "electricity bill": "electricity",
+
+    cable: "cable",
+    "cable tv": "cable",
+    dstv: "cable",
+    gotv: "cable",
+    startimes: "cable",
+
+    education: "education",
+    "education pin": "education",
+    "education pins": "education",
+    waec: "education",
+    jamb: "education",
+    neco: "education",
+
+    "recharge-card": "recharge-card",
+    "recharge card": "recharge-card",
+    "recharge cards": "recharge-card",
+    "airtime pin": "recharge-card",
+
+    "send-money": "send-money",
+    "send money": "send-money",
+    transfer: "send-money",
+    "bank transfer": "send-money",
+  };
+
+  const serviceType =
+    aliases[command] ??
+    SERVICES.find((service) => service.key === command)?.type;
+
+  return SERVICES.find((service) => service.type === serviceType);
+}
+
+function serviceHandoffMessage(
+  label: string,
+  serviceType: string,
+): string {
+  return (
+    `*${label}*\n\n` +
+    `You selected ${label}.\n\n` +
+    "To continue, open your IyanjuPay app and select this service from your dashboard.\n\n" +
+    "You will be able to review the service details, amount and applicable charges before authorising payment.\n\n" +
+    `Open IyanjuPay: ${APP_URL}\n\n` +
+    `Service: ${serviceType}\n\n` +
+    "Your wallet will not be charged by this WhatsApp message.\n\n" +
+    "Reply MENU to return to the main menu."
+  );
+}
+
+async function handleIncomingText(
+  supabase: ReturnType<typeof adminClient>,
+  whatsappId: string,
+  incomingText: string,
+): Promise<string> {
+  const command = incomingText
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Pairing codes are always checked before ordinary commands.
+  if (/^\d{8}$/.test(incomingText)) {
+    return await handlePairingCode(
+      supabase,
+      whatsappId,
+      incomingText,
+    );
+  }
+
+  if (
+    [
+      "hi",
+      "hello",
+      "hey",
+      "start",
+      "menu",
+      "services",
+    ].includes(command)
+  ) {
+    const customer = await getWhatsAppCustomer(
+      supabase,
+      whatsappId,
+    );
+
+    return mainMenu(Boolean(customer));
+  }
+
+  if (
+    [
+      "link",
+      "connect",
+      "link account",
+      "connect account",
+    ].includes(command)
+  ) {
+    const customer = await getWhatsAppCustomer(
+      supabase,
+      whatsappId,
+    );
+
+    if (customer) {
+      return (
+        "✅ *Your account is already connected.*\n\n" +
+        "Your WhatsApp number is linked to IyanjuPay.\n\n" +
+        "Reply MENU to view available services."
+      );
+    }
+
+    return (
+      "🔐 *Connect your IyanjuPay account*\n\n" +
+      "1. Open your IyanjuPay app.\n" +
+      "2. Go to Me → WhatsApp Banking.\n" +
+      "3. Generate your secure 8-digit pairing code.\n" +
+      "4. Send the code here.\n\n" +
+      "The pairing code expires after five minutes.\n\n" +
+      "Never send your wallet PIN, password or OTP through WhatsApp."
+    );
+  }
+
+  if (
+    ["help", "support"].includes(command)
+  ) {
+    return (
+      "*IyanjuPay WhatsApp Help*\n\n" +
+      "MENU — View available services\n" +
+      "LINK — Connect your account\n" +
+      "BALANCE — Wallet information\n" +
+      "HISTORY — Recent transactions\n" +
+      "1 — Airtime\n" +
+      "2 — Data\n" +
+      "3 — Electricity\n" +
+      "4 — Cable TV\n" +
+      "5 — Education PINs\n" +
+      "6 — Recharge Cards\n" +
+      "7 — Send Money\n\n" +
+      "For account or transaction support, open the IyanjuPay app and contact customer support.\n\n" +
+      "Never share your wallet PIN, password or OTP."
+    );
+  }
+
+  if (
+    ["balance", "wallet", "my balance"].includes(command)
+  ) {
+    const customer = await getWhatsAppCustomer(
+      supabase,
+      whatsappId,
+    );
+
+    if (!customer) {
+      return (
+        "Your WhatsApp number is not linked to an IyanjuPay account.\n\n" +
+        "Send LINK to connect your account first."
+      );
+    }
+
+    return (
+      "💰 *IyanjuPay Wallet*\n\n" +
+      "For account security, open your IyanjuPay app to view your current wallet balance and wallet activity.\n\n" +
+      `${APP_URL}\n\n` +
+      "Reply MENU to continue."
+    );
+  }
+
+  if (
+    ["history", "transactions", "transaction history"].includes(command)
+  ) {
+    const customer = await getWhatsAppCustomer(
+      supabase,
+      whatsappId,
+    );
+
+    if (!customer) {
+      return (
+        "Your WhatsApp number is not linked to an IyanjuPay account.\n\n" +
+        "Send LINK to connect your account first."
+      );
+    }
+
+    return (
+      "📄 *Transaction History*\n\n" +
+      "Open your IyanjuPay app to view your recent transactions, payment references and transaction statuses.\n\n" +
+      `${APP_URL}\n\n` +
+      "Reply MENU to continue."
+    );
+  }
+
+  if (
+    ["disconnect", "unlink", "unlink account"].includes(command)
+  ) {
+    return (
+      "For your account security, WhatsApp disconnection must be completed from your signed-in IyanjuPay app.\n\n" +
+      "Open Me → WhatsApp Banking to manage your connection.\n\n" +
+      "Reply MENU to continue."
+    );
+  }
+
+  const selectedService = getServiceSelection(command);
+
+  if (selectedService) {
+    const customer = await getWhatsAppCustomer(
+      supabase,
+      whatsappId,
+    );
+
+    if (!customer) {
+      return (
+        "⚠️ Your WhatsApp number is not connected to an IyanjuPay account.\n\n" +
+        "Send LINK to connect your account before accessing banking services."
+      );
+    }
+
+    return serviceHandoffMessage(
+      selectedService.label,
+      selectedService.type,
+    );
+  }
+
+  const customer = await getWhatsAppCustomer(
+    supabase,
+    whatsappId,
+  );
+
+  return (
+    "I couldn't recognise that command.\n\n" +
+    "Reply MENU to see all available IyanjuPay services." +
+    (customer
+      ? ""
+      : "\n\nSend LINK to connect your account.")
+  );
+}
+
 async function processIncomingMessages(
   payload: Record<string, any>,
   supabase: ReturnType<typeof adminClient>,
@@ -219,6 +527,9 @@ async function processIncomingMessages(
     ? payload.entry
     : [];
 
+  const configuredPhoneNumberId =
+    Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
+
   for (const entry of entries) {
     const changes = Array.isArray(entry?.changes)
       ? entry.changes
@@ -227,8 +538,25 @@ async function processIncomingMessages(
     for (const change of changes) {
       if (change?.field !== "messages") continue;
 
-      const messages = Array.isArray(change?.value?.messages)
-        ? change.value.messages
+      const value = change?.value ?? {};
+
+      // Only accept messages delivered to our configured WhatsApp number.
+      const incomingPhoneNumberId =
+        value?.metadata?.phone_number_id;
+
+      if (
+        configuredPhoneNumberId &&
+        incomingPhoneNumberId &&
+        incomingPhoneNumberId !== configuredPhoneNumberId
+      ) {
+        console.error(
+          "Ignoring webhook event for an unexpected WhatsApp phone number.",
+        );
+        continue;
+      }
+
+      const messages = Array.isArray(value.messages)
+        ? value.messages
         : [];
 
       for (const message of messages) {
@@ -247,32 +575,16 @@ async function processIncomingMessages(
           message.type === "text" &&
           typeof message.text?.body === "string"
         ) {
-          const incomingText = message.text.body.trim();
-
-          if (/^\d{8}$/.test(incomingText)) {
-            reply = await handlePairingCode(
-              supabase,
-              recipient,
-              incomingText,
-            );
-          } else {
-            reply =
-              "Welcome to IyanjuPay! 👋\n\n" +
-              "Your WhatsApp banking experience is being set up.\n\n" +
-              "To link your IyanjuPay account:\n\n" +
-              "1. Open your IyanjuPay app.\n" +
-              "2. Go to Me → Security & Notifications.\n" +
-              "3. Select Link WhatsApp.\n" +
-              "4. Generate your 8-digit pairing code.\n" +
-              "5. Send that code here.\n\n" +
-              "Your pairing code expires after 5 minutes.\n\n" +
-              "Never share your wallet PIN, password, or OTP with anyone.";
-          }
+          reply = await handleIncomingText(
+            supabase,
+            recipient,
+            message.text.body.trim(),
+          );
         } else {
           reply =
             "Thank you for contacting IyanjuPay.\n\n" +
-            "Please send text messages here. To link your account, " +
-            "send the 8-digit pairing code generated inside your IyanjuPay app.";
+            "Please send a text message to use WhatsApp Banking.\n\n" +
+            "Reply MENU to view available services.";
         }
 
         await sendWhatsAppText(recipient, reply);
@@ -292,6 +604,7 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  // Meta webhook verification.
   if (req.method === "GET") {
     const url = new URL(req.url);
 
@@ -346,6 +659,7 @@ Deno.serve(async (req: Request) => {
       }, 400);
     }
 
+    // Verify the request came from Meta.
     const signature = req.headers.get("x-hub-signature-256");
 
     const validSignature = await verifyMetaSignature(
@@ -385,6 +699,7 @@ Deno.serve(async (req: Request) => {
     const payloadHash = await sha256Hex(rawBody);
     const supabase = adminClient();
 
+    // Persist the original Meta event.
     const { data: inserted, error: insertError } = await supabase
       .from("whatsapp_webhook_events")
       .upsert(

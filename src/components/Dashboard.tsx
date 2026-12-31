@@ -74,6 +74,7 @@ import { THEME_OPTIONS, useTheme } from "@/components/theme/ThemeProvider";
 import NotificationCenter from "@/components/notifications/NotificationCenter";
 import AnnouncementBanner from "@/components/notifications/AnnouncementBanner";
 import SecuritySettingsPage from "@/components/security/SecuritySettingsPage";
+import WhatsAppBankingPage from "@/components/whatsapp/WhatsAppBankingPage";
 import { useCustomerAppSettings } from "@/hooks/useCustomerAppSettings";
 
 /*
@@ -94,7 +95,7 @@ type BillService =
   | "internet"
   | "airtime-cash"
   | "gift-card"
-  | "tech-store"
+  | "Store"
   | "esim"
   | "savings";
 
@@ -113,7 +114,8 @@ type CurrentPage =
   | "disputes"
   | "send-money"
   | "service-payment"
-  | "security";
+  | "security"
+  | "whatsapp-banking";
 
 type SelectedService = {
   title: string;
@@ -156,7 +158,7 @@ const SUPPORTED_BILL_SERVICES: BillService[] = [
 
 const COMING_SOON_SERVICES: BillService[] = [
   "airtime-cash",
-  "tech-store",
+  "Store",
   "esim",
 ];
 
@@ -1759,7 +1761,18 @@ const Dashboard = ({
       </>
     );
   }
-
+  /*
+   * ============================================================
+   * Whatsapp Banking
+   * ============================================================
+   */
+  if (currentPage === "whatsapp-banking") {
+  return (
+    <WhatsAppBankingPage
+      onBack={() => setCurrentPage("me")}
+    />
+  );
+}
   /*
    * ============================================================
    * ME
@@ -1815,6 +1828,10 @@ const Dashboard = ({
               )
             }
             onSecurityClick={() => setCurrentPage("security")}
+                                                                                                                                                                             
+            onWhatsAppBankingClick={() =>
+              setCurrentPage("whatsapp-banking")
+            }                                                                                                                                                             
           />}
 
           {renderBottomNav(

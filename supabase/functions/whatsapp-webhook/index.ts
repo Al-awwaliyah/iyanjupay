@@ -128,19 +128,96 @@ async function sendWhatsAppText(
   if (!response.ok) {
     console.error("WhatsApp message sending failed:", result);
     throw new Error(
-      result?.error?.message || "WhatsApp message could not be sent.",
+      result?.error?.message ||
+        "WhatsApp message could not be sent.",
     );
   }
 
-  console.log("WhatsApp reply accepted:", result?.messages?.[0]?.id);
+  console.log(
+    "WhatsApp reply accepted:",
+    result?.messages?.[0]?.id,
+  );
+}
+
+async function handlePairingCode(
+  supabase: ReturnType<typeof adminClient>,
+  whatsappId: string,
+  code: string,
+): Promise<string> {
+  const codeHash = await sha256Hex(code);
+
+  const { data, error } = await supabase.rpc(
+    "consume_whatsapp_pairing_code",
+    {
+      p_code_hash: codeHash,
+      p_whatsapp_id: whatsappId,
+    },
+  );
+
+  if (error) {
+    console.error("WhatsApp pairing verification failed:", error.message);
+    throw new Error("Pairing verification could not be completed.");
+  }
+
+  const result = Array.isArray(data) ? data[0]?.result : undefined;
+
+  switch (result) {
+    case "linked":
+      return (
+        "🎉 Your WhatsApp account has been successfully linked to IyanjuPay!\n\n" +
+        "You can now continue using your WhatsApp account for IyanjuPay services.\n\n" +
+        "For your security, linking your WhatsApp does not authorize payments or wallet transactions."
+      );
+
+    case "expired":
+      return (
+        "⏰ This pairing code has expired.\n\n" +
+        "Open your IyanjuPay app, generate a new WhatsApp pairing code, and send it here."
+      );
+
+    case "used":
+      return (
+        "This pairing code has already been used.\n\n" +
+        "Generate a new code from your IyanjuPay app if you still need to link your account."
+      );
+
+    case "locked":
+      return (
+        "This pairing code has reached its attempt limit.\n\n" +
+        "Please generate a new code from your IyanjuPay app."
+      );
+
+    case "number_already_linked":
+      return (
+        "This WhatsApp number is already linked to another IyanjuPay account.\n\n" +
+        "Please contact IyanjuPay support if you need assistance."
+      );
+
+    case "account_already_linked":
+      return (
+        "Your IyanjuPay account is already linked to another WhatsApp number.\n\n" +
+        "Please contact IyanjuPay support if you need to change the linked number."
+      );
+
+    case "invalid":
+    default:
+      return (
+        "❌ Invalid pairing code.\n\n" +
+        "Check the code in your IyanjuPay app and try again. " +
+        "Make sure it has not expired."
+      );
+  }
 }
 
 async function processIncomingMessages(
   payload: Record<string, any>,
+  supabase: ReturnType<typeof adminClient>,
 ): Promise<number> {
   let repliesSent = 0;
 
-  const entries = Array.isArray(payload.entry) ? payload.entry : [];
+  const entries = Array.isArray(payload.entry)
+    ? payload.entry
+    : [];
 
   for (const entry of entries) {
     const changes = Array.isArray(entry?.changes)
@@ -170,17 +247,32 @@ async function processIncomingMessages(
           message.type === "text" &&
           typeof message.text?.body === "string"
         ) {
-          reply =
-            "Welcome to IyanjuPay! 👋\n\n" +
-            "Thank you for contacting us. Your message has been received.\n\n" +
-            "We're preparing your WhatsApp banking experience. " +
-            "You'll be able to access our services here soon.\n\n" +
-            "For assistance, please use the support option in your IyanjuPay app.";
+          const incomingText = message.text.body.trim();
+
+          if (/^\d{8}$/.test(incomingText)) {
+            reply = await handlePairingCode(
+              supabase,
+              recipient,
+              incomingText,
+            );
+          } else {
+            reply =
+              "Welcome to IyanjuPay! 👋\n\n" +
+              "Your WhatsApp banking experience is being set up.\n\n" +
+              "To link your IyanjuPay account:\n\n" +
+              "1. Open your IyanjuPay app.\n" +
+              "2. Go to Me → Security & Notifications.\n" +
+              "3. Select Link WhatsApp.\n" +
+              "4. Generate your 8-digit pairing code.\n" +
+              "5. Send that code here.\n\n" +
+              "Your pairing code expires after 5 minutes.\n\n" +
+              "Never share your wallet PIN, password, or OTP with anyone.";
+          }
         } else {
           reply =
-            "Thank you for contacting IyanjuPay. " +
-            "We currently support text messages here. " +
-            "Please send your enquiry as a text message.";
+            "Thank you for contacting IyanjuPay.\n\n" +
+            "Please send text messages here. To link your account, " +
+            "send the 8-digit pairing code generated inside your IyanjuPay app.";
         }
 
         await sendWhatsAppText(recipient, reply);
@@ -238,6 +330,7 @@ Deno.serve(async (req: Request) => {
 
     if (!appSecret) {
       console.error("META_APP_SECRET is not configured.");
+
       return jsonResponse({
         success: false,
         error: "Webhook verification is unavailable",
@@ -309,7 +402,10 @@ Deno.serve(async (req: Request) => {
       .select("id");
 
     if (insertError) {
-      console.error("Webhook event persistence failed:", insertError.message);
+      console.error(
+        "Webhook event persistence failed:",
+        insertError.message,
+      );
 
       return jsonResponse({
         success: false,
@@ -331,7 +427,10 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (lookupError || !existing) {
-        console.error("Existing webhook event lookup failed:", lookupError?.message);
+        console.error(
+          "Existing webhook event lookup failed:",
+          lookupError?.message,
+        );
 
         return jsonResponse({
           success: false,
@@ -358,17 +457,31 @@ Deno.serve(async (req: Request) => {
       }, 503);
     }
 
-    await supabase
+    const { error: processingUpdateError } = await supabase
       .from("whatsapp_webhook_events")
       .update({
         processing_status: "processing",
-        attempts: currentStatus === "pending" ? 1 : undefined,
         last_error: null,
       })
       .eq("id", eventId);
 
+    if (processingUpdateError) {
+      console.error(
+        "Webhook processing status update failed:",
+        processingUpdateError.message,
+      );
+
+      return jsonResponse({
+        success: false,
+        error: "Webhook event could not be marked for processing",
+      }, 503);
+    }
+
     try {
-      const repliesSent = await processIncomingMessages(payload);
+      const repliesSent = await processIncomingMessages(
+        payload,
+        supabase,
+      );
 
       const { error: updateError } = await supabase
         .from("whatsapp_webhook_events")
@@ -380,7 +493,11 @@ Deno.serve(async (req: Request) => {
         .eq("id", eventId);
 
       if (updateError) {
-        console.error("Webhook completion update failed:", updateError.message);
+        console.error(
+          "Webhook completion update failed:",
+          updateError.message,
+        );
+
         return jsonResponse({
           success: false,
           error: "Message was handled but event status could not be updated",
@@ -399,13 +516,15 @@ Deno.serve(async (req: Request) => {
           ? processingError.message
           : "Unknown message-processing error";
 
-      console.error("WhatsApp message processing failed:", errorMessage);
+      console.error(
+        "WhatsApp message processing failed:",
+        errorMessage,
+      );
 
       await supabase
         .from("whatsapp_webhook_events")
         .update({
           processing_status: "failed",
-          attempts: 1,
           last_error: errorMessage,
         })
         .eq("id", eventId);

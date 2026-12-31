@@ -89,6 +89,109 @@ async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
+async function sendWhatsAppText(
+  recipient: string,
+  message: string,
+): Promise<void> {
+  const accessToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN");
+  const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
+  const graphVersion =
+    Deno.env.get("WHATSAPP_GRAPH_API_VERSION") || "v23.0";
+
+  if (!accessToken || !phoneNumberId) {
+    throw new Error("WhatsApp API credentials are not configured.");
+  }
+
+  const response = await fetch(
+    `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: recipient,
+        type: "text",
+        text: {
+          preview_url: false,
+          body: message,
+        },
+      }),
+    },
+  );
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    console.error("WhatsApp message sending failed:", result);
+    throw new Error(
+      result?.error?.message || "WhatsApp message could not be sent.",
+    );
+  }
+
+  console.log("WhatsApp reply accepted:", result?.messages?.[0]?.id);
+}
+
+async function processIncomingMessages(
+  payload: Record<string, any>,
+): Promise<number> {
+  let repliesSent = 0;
+
+  const entries = Array.isArray(payload.entry) ? payload.entry : [];
+
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes)
+      ? entry.changes
+      : [];
+
+    for (const change of changes) {
+      if (change?.field !== "messages") continue;
+
+      const messages = Array.isArray(change?.value?.messages)
+        ? change.value.messages
+        : [];
+
+      for (const message of messages) {
+        const recipient = message?.from;
+
+        if (
+          typeof recipient !== "string" ||
+          !/^\d{7,15}$/.test(recipient)
+        ) {
+          continue;
+        }
+
+        let reply: string;
+
+        if (
+          message.type === "text" &&
+          typeof message.text?.body === "string"
+        ) {
+          reply =
+            "Welcome to IyanjuPay! 👋\n\n" +
+            "Thank you for contacting us. Your message has been received.\n\n" +
+            "We're preparing your WhatsApp banking experience. " +
+            "You'll be able to access our services here soon.\n\n" +
+            "For assistance, please use the support option in your IyanjuPay app.";
+        } else {
+          reply =
+            "Thank you for contacting IyanjuPay. " +
+            "We currently support text messages here. " +
+            "Please send your enquiry as a text message.";
+        }
+
+        await sendWhatsAppText(recipient, reply);
+        repliesSent++;
+      }
+    }
+  }
+
+  return repliesSent;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", {
@@ -96,10 +199,6 @@ Deno.serve(async (req: Request) => {
       headers: corsHeaders,
     });
   }
-
-  // ---------------------------------------------------------
-  // META WEBHOOK SUBSCRIPTION VERIFICATION
-  // ---------------------------------------------------------
 
   if (req.method === "GET") {
     const url = new URL(req.url);
@@ -135,22 +234,16 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    // -------------------------------------------------------
-    // VERIFY META SIGNATURE
-    // -------------------------------------------------------
-
     const appSecret = Deno.env.get("META_APP_SECRET");
 
     if (!appSecret) {
       console.error("META_APP_SECRET is not configured.");
-
       return jsonResponse({
         success: false,
         error: "Webhook verification is unavailable",
       }, 503);
     }
 
-    // Read the original body before parsing.
     const rawBody = await req.text();
 
     if (!rawBody) {
@@ -175,14 +268,20 @@ Deno.serve(async (req: Request) => {
       }, 401);
     }
 
-    // -------------------------------------------------------
-    // VALIDATE PAYLOAD
-    // -------------------------------------------------------
-
-    let payload: unknown;
+    let payload: Record<string, any>;
 
     try {
-      payload = JSON.parse(rawBody);
+      const parsed = JSON.parse(rawBody);
+
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+      ) {
+        throw new Error("Invalid payload structure");
+      }
+
+      payload = parsed;
     } catch {
       return jsonResponse({
         success: false,
@@ -190,50 +289,17 @@ Deno.serve(async (req: Request) => {
       }, 400);
     }
 
-    if (
-      !payload ||
-      typeof payload !== "object" ||
-      Array.isArray(payload)
-    ) {
-      return jsonResponse({
-        success: false,
-        error: "Invalid webhook payload structure",
-      }, 400);
-    }
-
-    // -------------------------------------------------------
-    // GENERATE IDEMPOTENCY HASH
-    // -------------------------------------------------------
-
     const payloadHash = await sha256Hex(rawBody);
-
-    // -------------------------------------------------------
-    // PERSIST EVENT
-    // -------------------------------------------------------
-
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const serviceRoleKey = Deno.env.get(
-      "SUPABASE_SERVICE_ROLE_KEY",
-    );
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.error("Supabase server configuration is missing.");
-
-      return jsonResponse({
-        success: false,
-        error: "Event storage is unavailable",
-      }, 503);
-    }
-
     const supabase = adminClient();
 
-    const { data, error } = await supabase
+    const { data: inserted, error: insertError } = await supabase
       .from("whatsapp_webhook_events")
       .upsert(
         {
           provider: "meta_whatsapp",
           payload_hash: payloadHash,
           payload,
+          processing_status: "pending",
         },
         {
           onConflict: "payload_hash",
@@ -242,34 +308,113 @@ Deno.serve(async (req: Request) => {
       )
       .select("id");
 
-    if (error) {
-      console.error(
-        "WhatsApp event persistence failed:",
-        error.message,
-      );
+    if (insertError) {
+      console.error("Webhook event persistence failed:", insertError.message);
 
       return jsonResponse({
         success: false,
-        error: "Webhook event could not be safely stored",
+        error: "Webhook event could not be stored",
       }, 503);
     }
 
-    // An empty result means the unique payload hash already existed.
-    const duplicateDelivery = !data || data.length === 0;
+    let eventId: string | undefined;
+    let currentStatus: string | undefined;
 
-    // -------------------------------------------------------
-    // ACKNOWLEDGE META
-    // -------------------------------------------------------
+    if (inserted && inserted.length > 0) {
+      eventId = inserted[0].id;
+      currentStatus = "pending";
+    } else {
+      const { data: existing, error: lookupError } = await supabase
+        .from("whatsapp_webhook_events")
+        .select("id, processing_status")
+        .eq("payload_hash", payloadHash)
+        .maybeSingle();
 
-    return jsonResponse({
-      success: true,
-      stored: !duplicateDelivery,
-      duplicate_delivery: duplicateDelivery,
-      message: duplicateDelivery
-        ? "Duplicate delivery already recorded"
-        : "Webhook event safely recorded",
-    }, 200);
+      if (lookupError || !existing) {
+        console.error("Existing webhook event lookup failed:", lookupError?.message);
 
+        return jsonResponse({
+          success: false,
+          error: "Webhook event status could not be checked",
+        }, 503);
+      }
+
+      eventId = existing.id;
+      currentStatus = existing.processing_status;
+    }
+
+    if (currentStatus === "processed") {
+      return jsonResponse({
+        success: true,
+        duplicate_delivery: true,
+        message: "This event has already been processed.",
+      });
+    }
+
+    if (!eventId) {
+      return jsonResponse({
+        success: false,
+        error: "Webhook event ID is unavailable",
+      }, 503);
+    }
+
+    await supabase
+      .from("whatsapp_webhook_events")
+      .update({
+        processing_status: "processing",
+        attempts: currentStatus === "pending" ? 1 : undefined,
+        last_error: null,
+      })
+      .eq("id", eventId);
+
+    try {
+      const repliesSent = await processIncomingMessages(payload);
+
+      const { error: updateError } = await supabase
+        .from("whatsapp_webhook_events")
+        .update({
+          processing_status: "processed",
+          processed_at: new Date().toISOString(),
+          last_error: null,
+        })
+        .eq("id", eventId);
+
+      if (updateError) {
+        console.error("Webhook completion update failed:", updateError.message);
+        return jsonResponse({
+          success: false,
+          error: "Message was handled but event status could not be updated",
+        }, 503);
+      }
+
+      return jsonResponse({
+        success: true,
+        stored: true,
+        replies_sent: repliesSent,
+        processing_status: "processed",
+      });
+    } catch (processingError) {
+      const errorMessage =
+        processingError instanceof Error
+          ? processingError.message
+          : "Unknown message-processing error";
+
+      console.error("WhatsApp message processing failed:", errorMessage);
+
+      await supabase
+        .from("whatsapp_webhook_events")
+        .update({
+          processing_status: "failed",
+          attempts: 1,
+          last_error: errorMessage,
+        })
+        .eq("id", eventId);
+
+      return jsonResponse({
+        success: false,
+        error: "WhatsApp message processing failed",
+      }, 503);
+    }
   } catch (error) {
     console.error("WhatsApp webhook receiver error:", error);
 

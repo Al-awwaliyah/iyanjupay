@@ -47,3 +47,6 @@ verify_jwt = true
 
 [functions.whatsapp-flow-endpoint]
 verify_jwt = false
+
+[functions.whatsapp-service-gateway]
+verify_jwt = false

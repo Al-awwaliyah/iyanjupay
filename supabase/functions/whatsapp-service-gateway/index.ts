@@ -45,7 +45,7 @@ const RECHARGE_PIN_PLANS = [
   { id: "13", network: "3", networkName: "Glo", value: 1000, providerPrice: 970 },
   { id: "14", network: "4", networkName: "9mobile", value: 100, providerPrice: 97.5 },
   { id: "15", network: "4", networkName: "9mobile", value: 200, providerPrice: 195.5 },
-] as const;
+];
 
 function reply(data: unknown, code = 200) {
   return new Response(JSON.stringify(data), {
@@ -76,19 +76,10 @@ function first(...values: unknown[]): string {
 function network(value: unknown): string {
   const v = normalized(value);
   const map: Record<string, string> = {
-    "1": "1",
-    "01": "1",
-    mtn: "1",
-    "2": "2",
-    "02": "2",
-    airtel: "2",
-    "3": "3",
-    "03": "3",
-    glo: "3",
-    "4": "4",
-    "04": "4",
-    "9mobile": "4",
-    etisalat: "4",
+    "1": "1", "01": "1", mtn: "1",
+    "2": "2", "02": "2", airtel: "2",
+    "3": "3", "03": "3", glo: "3",
+    "4": "4", "04": "4", "9mobile": "4", etisalat: "4",
   };
   return map[v] ?? "";
 }
@@ -144,37 +135,19 @@ function dataPlanId(raw: any): string {
 function providerMatches(raw: any, wanted: string): boolean {
   const target = normalized(wanted);
   const values = [
-    raw?.provider,
-    raw?.provider_name,
-    raw?.providerName,
-    raw?.network,
-    raw?.network_name,
-    raw?.networkName,
-    raw?.networkid,
-    raw?.network_id,
-    raw?.networkId,
-    raw?.network_code,
-    raw?.networkCode,
-    raw?.operator,
-    raw?.operator_name,
-    raw?.telco,
-    raw?.telco_name,
-    raw?.plan_network,
-    raw?.planNetwork,
-    raw?.exam,
-    raw?.exam_type,
-    raw?.examType,
-    raw?.service,
-    raw?.service_name,
-    raw?.name,
-    raw?.description,
+    raw?.provider, raw?.provider_name, raw?.providerName,
+    raw?.network, raw?.network_name, raw?.networkName,
+    raw?.networkid, raw?.network_id, raw?.networkId,
+    raw?.network_code, raw?.networkCode,
+    raw?.operator, raw?.operator_name, raw?.telco, raw?.telco_name,
+    raw?.plan_network, raw?.planNetwork,
+    raw?.exam, raw?.exam_type, raw?.examType,
+    raw?.service, raw?.service_name, raw?.name, raw?.description,
   ];
 
   return values.some((value) => {
     const candidate = normalized(value);
-    return candidate === target ||
-      candidate === network(target) ||
-      candidate.includes(target);
+    return candidate === target || candidate.includes(target);
   });
 }
 
@@ -183,31 +156,16 @@ function dataPlanMatchesNetwork(raw: any, requested: string): boolean {
   const wantedName = networkName(wantedId);
 
   const values = [
-    raw?.networkid,
-    raw?.network_id,
-    raw?.networkId,
-    raw?.network_code,
-    raw?.networkCode,
-    raw?.network,
-    raw?.network_name,
-    raw?.networkName,
-    raw?.provider,
-    raw?.provider_name,
-    raw?.providerName,
-    raw?.operator,
-    raw?.operator_name,
-    raw?.telco,
-    raw?.telco_name,
-    raw?.plan_network,
-    raw?.planNetwork,
-    raw?.plan?.networkid,
-    raw?.plan?.network_id,
-    raw?.plan?.networkId,
-    raw?.plan?.network,
-    raw?.data?.networkid,
-    raw?.data?.network_id,
-    raw?.data?.networkId,
-    raw?.data?.network,
+    raw?.networkid, raw?.network_id, raw?.networkId,
+    raw?.network_code, raw?.networkCode,
+    raw?.network, raw?.network_name, raw?.networkName,
+    raw?.provider, raw?.provider_name, raw?.providerName,
+    raw?.operator, raw?.operator_name, raw?.telco, raw?.telco_name,
+    raw?.plan_network, raw?.planNetwork,
+    raw?.plan?.networkid, raw?.plan?.network_id,
+    raw?.plan?.networkId, raw?.plan?.network,
+    raw?.data?.networkid, raw?.data?.network_id,
+    raw?.data?.networkId, raw?.data?.network,
   ];
 
   for (const value of values) {
@@ -243,8 +201,6 @@ function publicBiller(raw: any) {
     provider: raw?.provider,
     provider_name: raw?.providerName ?? raw?.provider_name ?? raw?.provider,
     status: raw?.status ?? "active",
-
-    // Preserve provider fields used by the app's meter-type selector.
     meterTypes: raw?.meterTypes ?? raw?.meter_types ?? raw?.metertypes ?? null,
     meter_types: raw?.meter_types ?? raw?.meterTypes ?? raw?.metertypes ?? null,
     raw,
@@ -254,13 +210,11 @@ function publicBiller(raw: any) {
 function publicPlan(raw: any, service: string) {
   const id = service === "data"
     ? dataPlanId(raw)
-    : s(
-      pick(raw, [
-        "id", "plan_id", "planid", "planId",
-        "data_plan", "dataplan", "bundle", "code",
-        "product_id", "productid",
-      ]),
-    );
+    : s(pick(raw, [
+      "id", "plan_id", "planid", "planId",
+      "data_plan", "dataplan", "bundle", "code",
+      "product_id", "productid",
+    ]));
 
   const planName = name(raw) ||
     first(raw?.plan_name, raw?.planName, raw?.package_name, raw?.description, id);
@@ -294,7 +248,7 @@ function publicPlan(raw: any, service: string) {
   };
 }
 
-async function linkedCustomer(admin: any, whatsappId: string) {
+async function authorizedWhatsAppLink(admin: any, whatsappId: string) {
   const { data, error } = await admin
     .from("whatsapp_customer_links")
     .select("user_id, whatsapp_id")
@@ -309,7 +263,11 @@ async function linkedCustomer(admin: any, whatsappId: string) {
 }
 
 async function getBillers(service: string) {
-  if (service === "airtime" || service === "data" || service === "recharge-card") {
+  if (
+    service === "airtime" ||
+    service === "data" ||
+    service === "recharge-card"
+  ) {
     return {
       success: true,
       service,
@@ -383,17 +341,21 @@ async function getBillers(service: string) {
 
   const providerStatus = await get("/status/");
   const statusBody = providerStatus.body ?? {};
-
   let available = rows(catalogue.body);
 
-  // Match the app's source of truth for active electricity and cable providers.
-  if (service === "electricity" && Array.isArray(statusBody.electricity) &&
-      statusBody.electricity.length) {
+  if (
+    service === "electricity" &&
+    Array.isArray(statusBody.electricity) &&
+    statusBody.electricity.length
+  ) {
     available = statusBody.electricity;
   }
 
-  if (service === "cable" && Array.isArray(statusBody.cable) &&
-      statusBody.cable.length) {
+  if (
+    service === "cable" &&
+    Array.isArray(statusBody.cable) &&
+    statusBody.cable.length
+  ) {
     available = statusBody.cable;
   }
 
@@ -478,6 +440,10 @@ async function getCatalogue(service: string, body: Body) {
       .map((raw: any) => publicPlan(raw, "data"))
       .filter((item: any) => item.id && item.providerPrice > 0);
 
+    if (!items.length) {
+      throw new Error("No data plans are currently available for this network.");
+    }
+
     return {
       success: true,
       service,
@@ -490,8 +456,6 @@ async function getCatalogue(service: string, body: Body) {
   }
 
   if (service === "electricity") {
-    // Electricity is amount-based. The meter type is collected before
-    // the meter number and is validated during customer verification.
     const meterType = s(body.meter_type).toLowerCase();
 
     if (meterType && !["prepaid", "postpaid"].includes(meterType)) {
@@ -527,18 +491,22 @@ async function getCatalogue(service: string, body: Body) {
       throw new Error("Cable TV packages are temporarily unavailable.");
     }
 
-    const wanted = normalized(selectedProvider);
     const rawItems = rows(result.body).filter((raw: any) => {
       const rawProvider = normalized(
         raw?.provider ?? raw?.provider_name ?? raw?.providerName ?? "",
       );
-      return !rawProvider || rawProvider === wanted ||
+      return !rawProvider ||
+        rawProvider === normalized(selectedProvider) ||
         providerMatches(raw, selectedProvider);
     });
 
     const items = rawItems
       .map((raw: any) => publicPlan(raw, "cable"))
       .filter((item: any) => item.id && item.providerPrice > 0);
+
+    if (!items.length) {
+      throw new Error("No cable TV packages are currently available for this provider.");
+    }
 
     return {
       success: true,
@@ -569,19 +537,16 @@ async function getCatalogue(service: string, body: Body) {
       throw new Error("Education PIN options are temporarily unavailable.");
     }
 
-    const all = rows(result.body);
     const wanted = normalized(selected);
-
-    const matches = all.filter((raw: any) => {
+    const matches = rows(result.body).filter((raw: any) => {
       const rawId = s(raw?.id ?? raw?.provider_id ?? raw?.provider);
       const rawName = normalized(raw?.provider ?? raw?.name);
-      return rawId === selected || rawName === wanted ||
+      return rawId === selected ||
+        rawName === wanted ||
         providerMatches(raw, selected);
     });
 
-    const source = matches.length ? matches : [];
-
-    const items = source
+    const items = matches
       .map((raw: any) => publicPlan(raw, "education"))
       .filter((item: any) => item.id && item.providerPrice > 0);
 
@@ -661,8 +626,11 @@ async function verifyCustomer(service: string, body: Body) {
       first(body.biller_code, body.provider, body.disco),
     );
 
-    const meterType = first(body.meter_type, body.meterType, "prepaid")
-      .toLowerCase();
+    // Explicit choice required. Do not silently default to prepaid.
+    const meterType = first(
+      body.meter_type,
+      body.meterType,
+    ).toLowerCase();
 
     const meterNumber = first(
       body.meter,
@@ -675,11 +643,11 @@ async function verifyCustomer(service: string, body: Body) {
     }
 
     if (!["prepaid", "postpaid"].includes(meterType)) {
-      throw new Error("Select prepaid or postpaid meter type.");
+      throw new Error("Please select Prepaid or Postpaid meter type first.");
     }
 
     if (!/^[0-9]{6,20}$/.test(meterNumber)) {
-      throw new Error("Enter a valid meter number.");
+      throw new Error("Enter a valid meter number (6–20 digits).");
     }
 
     const result = await post("/electricity/verify/", {
@@ -694,7 +662,10 @@ async function verifyCustomer(service: string, body: Body) {
       );
     }
 
-    const data = result.body?.response ?? result.body?.data ?? result.body;
+    const data =
+      result.body?.response ??
+      result.body?.data ??
+      result.body;
 
     const customerName = first(
       pick(data, [
@@ -703,7 +674,11 @@ async function verifyCustomer(service: string, body: Body) {
         "customername",
         "customer_name_on_meter",
       ]),
-      pick(result.body, ["name", "customer_name", "customername"]),
+      pick(result.body, [
+        "name",
+        "customer_name",
+        "customername",
+      ]),
     );
 
     if (!customerName) {
@@ -775,29 +750,13 @@ async function verifyCustomer(service: string, body: Body) {
       success: true,
       customer_name: customerName,
       customerName,
+      provider: providerCode,
       smartcard_number: smartcard,
       message: "Customer verified successfully.",
     };
   }
 
-  return {
-    success: true,
-    message: "Customer verification is not required for this service.",
-  };
-}
-
-async function authorizedWhatsAppLink(admin: any, whatsappId: string) {
-  const { data, error } = await admin
-    .from("whatsapp_customer_links")
-    .select("user_id, whatsapp_id")
-    .eq("whatsapp_id", whatsappId)
-    .maybeSingle();
-
-  if (error || !data?.user_id) {
-    throw new Error("This WhatsApp number is not linked to an IyanjuPay account.");
-  }
-
-  return data;
+  throw new Error("Verification is not supported for this service.");
 }
 
 async function constantTimeEqual(a: string, b: string): Promise<boolean> {
@@ -866,9 +825,17 @@ Deno.serve(async (req: Request) => {
       },
     });
 
-    // Resolve the linked account on the server. Never trust a user_id
-    // supplied by the WhatsApp webhook or customer.
-    const link = await authorizedWhatsAppLink(admin, whatsappId);
+    // Identity is always resolved from the linked WhatsApp number.
+    // A caller-supplied user_id is never trusted.
+    const { data: link, error: linkError } = await admin
+      .from("whatsapp_customer_links")
+      .select("user_id, whatsapp_id")
+      .eq("whatsapp_id", whatsappId)
+      .maybeSingle();
+
+    if (linkError || !link?.user_id) {
+      throw new Error("This WhatsApp number is not linked to an IyanjuPay account.");
+    }
 
     let result: Body;
 
@@ -886,7 +853,6 @@ Deno.serve(async (req: Request) => {
       linked_user_id: link.user_id,
     });
   } catch (error) {
-    // Do not expose provider responses, secrets, SQL details or stack traces.
     const message = error instanceof Error
       ? error.message
       : "The request could not be completed.";

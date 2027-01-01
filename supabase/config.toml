@@ -44,3 +44,6 @@ verify_jwt = true
 
 [functions.whatsapp-link-status]
 verify_jwt = true
+
+[functions.whatsapp-flow-endpoint]
+verify_jwt = false

@@ -50,3 +50,6 @@ verify_jwt = false
 
 [functions.whatsapp-service-gateway]
 verify_jwt = false
+
+[functions.whatsapp-bank-gateway]
+verify_jwt = false

@@ -17,14 +17,27 @@ type FlowEnvelope = {
 };
 
 type DecryptedFlowRequest = {
+  version?: string;
   action?: string;
   screen?: string;
   flow_token?: string;
+  flow_token_signature?: string;
   data?: {
     pin?: string;
+    error?: string;
+    error_message?: string;
     [key: string]: unknown;
   };
 };
+
+type IntentRecord = {
+  id: string;
+  whatsapp_id: string;
+  status: string;
+  flow_token_expires_at: string | null;
+};
+
+class InvalidFlowTokenError extends Error {}
 
 function jsonError(message: string, status: number) {
   return new Response(JSON.stringify({ error: message }), {
@@ -32,6 +45,7 @@ function jsonError(message: string, status: number) {
     headers: {
       ...corsHeaders,
       "Content-Type": "application/json",
+      "Cache-Control": "no-store",
     },
   });
 }
@@ -57,6 +71,23 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function base64UrlToBytes(value: string): Uint8Array {
+  const normalized = value
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+
+  return base64ToBytes(
+    normalized + "=".repeat((4 - normalized.length % 4) % 4),
+  );
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
 function pemToDer(pem: string): Uint8Array {
   const base64 = pem
     .replace(/-----BEGIN PRIVATE KEY-----/g, "")
@@ -64,6 +95,18 @@ function pemToDer(pem: string): Uint8Array {
     .replace(/\s/g, "");
 
   return base64ToBytes(base64);
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+
+  let result = 0;
+
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+
+  return result === 0;
 }
 
 async function loadPrivateKey(): Promise<CryptoKey> {
@@ -81,11 +124,9 @@ async function loadPrivateKey(): Promise<CryptoKey> {
     throw new Error("Flow encryption configuration is invalid.");
   }
 
-  const keyBytes = pemToDer(pem);
-
   return await crypto.subtle.importKey(
     "pkcs8",
-    keyBytes,
+    pemToDer(pem),
     {
       name: "RSA-OAEP",
       hash: "SHA-256",
@@ -95,13 +136,7 @@ async function loadPrivateKey(): Promise<CryptoKey> {
   );
 }
 
-async function decryptFlowRequest(
-  envelope: FlowEnvelope,
-): Promise<{
-  body: DecryptedFlowRequest;
-  aesKey: CryptoKey;
-  iv: Uint8Array;
-}> {
+async function decryptFlowRequest(envelope: FlowEnvelope) {
   if (
     !envelope.encrypted_aes_key ||
     !envelope.encrypted_flow_data ||
@@ -179,18 +214,6 @@ async function encryptFlowResponse(
   return bytesToBase64(new Uint8Array(encrypted));
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-
-  let result = 0;
-
-  for (let i = 0; i < a.length; i++) {
-    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-
-  return result === 0;
-}
-
 async function verifyMetaSignature(
   rawBody: string,
   signature: string | null,
@@ -220,7 +243,76 @@ async function verifyMetaSignature(
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");
 
-  return constantTimeEqual(expected, signature);
+  return constantTimeEqual(
+    expected.toLowerCase(),
+    signature.toLowerCase(),
+  );
+}
+
+/**
+ * Meta's flow_token_signature is optional.
+ * If Meta supplies it, verify its HS256 signature and
+ * confirm that its signed flow_token matches the request.
+ */
+async function verifyFlowTokenSignature(
+  flowToken: string,
+  tokenSignature?: string,
+): Promise<boolean> {
+  if (!tokenSignature) {
+    return true;
+  }
+
+  const appSecret = Deno.env.get("META_APP_SECRET");
+
+  if (!appSecret) {
+    return false;
+  }
+
+  const parts = tokenSignature.split(".");
+
+  if (parts.length !== 3) {
+    return false;
+  }
+
+  try {
+    const header = JSON.parse(
+      decoder.decode(base64UrlToBytes(parts[0])),
+    );
+
+    const payload = JSON.parse(
+      decoder.decode(base64UrlToBytes(parts[1])),
+    );
+
+    if (header.alg !== "HS256") {
+      return false;
+    }
+
+    if (payload.flow_token !== flowToken) {
+      return false;
+    }
+
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(appSecret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+
+    const digest = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      encoder.encode(`${parts[0]}.${parts[1]}`),
+    );
+
+    const expected = bytesToBase64Url(
+      new Uint8Array(digest),
+    );
+
+    return constantTimeEqual(expected, parts[2]);
+  } catch {
+    return false;
+  }
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -233,13 +325,6 @@ async function sha256Hex(value: string): Promise<string> {
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 }
-
-type IntentRecord = {
-  id: string;
-  whatsapp_id: string;
-  status: string;
-  flow_token_expires_at: string | null;
-};
 
 async function getValidIntent(
   flowToken: string,
@@ -295,7 +380,9 @@ function flowScreen(
   };
 }
 
-function getRpcErrorType(message: string): "invalid" | "locked" | "expired" | "error" {
+function getRpcErrorType(
+  message: string,
+): "invalid" | "locked" | "expired" | "error" {
   const normalized = message.toLowerCase();
 
   if (
@@ -326,9 +413,10 @@ function getRpcErrorType(message: string): "invalid" | "locked" | "expired" | "e
 
 async function processFlowRequest(
   body: DecryptedFlowRequest,
-) {
+): Promise<Record<string, unknown>> {
   const action = body.action?.toUpperCase();
 
+  // Health checks do not require a transaction token.
   if (action === "PING") {
     return {
       data: {
@@ -337,32 +425,38 @@ async function processFlowRequest(
     };
   }
 
+  // Acknowledge asynchronous Flow error notifications.
+  if (
+    (action === "DATA_EXCHANGE" || action === "INIT") &&
+    body.data?.error
+  ) {
+    return {
+      data: {
+        acknowledged: true,
+      },
+    };
+  }
+
   if (!body.flow_token) {
-    return flowScreen(
-      "PIN_RESULT",
-      "error",
-      "This session is invalid. Please start again.",
-    );
+    throw new InvalidFlowTokenError("Missing Flow token.");
+  }
+
+  const tokenSignatureValid = await verifyFlowTokenSignature(
+    body.flow_token,
+    body.flow_token_signature,
+  );
+
+  if (!tokenSignatureValid) {
+    throw new InvalidFlowTokenError("Invalid Flow token signature.");
   }
 
   const intent = await getValidIntent(body.flow_token);
 
   if (!intent) {
-    return flowScreen(
-      "PIN_RESULT",
-      "expired",
-      "This transaction session has expired. Please start again.",
-    );
+    throw new InvalidFlowTokenError("Invalid or expired Flow token.");
   }
 
-  if (action === "INIT") {
-    return {
-      screen: "PIN_ENTRY",
-      data: {},
-    };
-  }
-
-  if (action === "BACK") {
+  if (action === "INIT" || action === "BACK") {
     return {
       screen: "PIN_ENTRY",
       data: {},
@@ -374,6 +468,14 @@ async function processFlowRequest(
       "PIN_RESULT",
       "error",
       "Unsupported request. Please start again.",
+    );
+  }
+
+  if (body.screen !== "PIN_ENTRY") {
+    return flowScreen(
+      "PIN_RESULT",
+      "error",
+      "Invalid transaction screen. Please start again.",
     );
   }
 
@@ -451,15 +553,14 @@ Deno.serve(async (req: Request) => {
     return jsonError("Method not allowed.", 405);
   }
 
-  let rawBody = "";
-
   try {
-    rawBody = await req.text();
+    const rawBody = await req.text();
 
     if (!rawBody || rawBody.length > 1_000_000) {
       return jsonError("Invalid request.", 400);
     }
 
+    // Meta requires HMAC verification for Flow endpoint requests.
     const signature = req.headers.get("x-hub-signature-256");
 
     const signatureValid = await verifyMetaSignature(
@@ -468,7 +569,7 @@ Deno.serve(async (req: Request) => {
     );
 
     if (!signatureValid) {
-      return jsonError("Unauthorized request.", 401);
+      return jsonError("Unauthorized request.", 432);
     }
 
     const envelope = JSON.parse(rawBody) as FlowEnvelope;
@@ -478,12 +579,12 @@ Deno.serve(async (req: Request) => {
     try {
       decrypted = await decryptFlowRequest(envelope);
     } catch {
-      // Meta uses 421 when it cannot decrypt a Flow request.
       return new Response("Unable to decrypt Flow request.", {
         status: 421,
         headers: {
           ...corsHeaders,
           "Content-Type": "text/plain",
+          "Cache-Control": "no-store",
         },
       });
     }
@@ -492,7 +593,18 @@ Deno.serve(async (req: Request) => {
 
     try {
       response = await processFlowRequest(decrypted.body);
-    } catch {
+    } catch (error) {
+      if (error instanceof InvalidFlowTokenError) {
+        return new Response("Invalid or expired Flow token.", {
+          status: 427,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "text/plain",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
       response = flowScreen(
         "PIN_RESULT",
         "error",
@@ -515,7 +627,7 @@ Deno.serve(async (req: Request) => {
       },
     });
   } catch {
-    // Do not log request bodies, decrypted data, or PIN values.
+    // Never log request bodies, decrypted payloads or PIN values.
     return jsonError("Unable to process Flow request.", 400);
   }
 });

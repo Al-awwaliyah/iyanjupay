@@ -25,6 +25,7 @@ type DecryptedFlowRequest = {
   data?: {
     pin?: string;
     error?: string;
+    error_key?: string;
     error_message?: string;
     [key: string]: unknown;
   };
@@ -35,6 +36,9 @@ type IntentRecord = {
   whatsapp_id: string;
   status: string;
   flow_token_expires_at: string | null;
+  service_type: string;
+  amount: number;
+  transaction_payload: Record<string, unknown>;
 };
 
 class InvalidFlowTokenError extends Error {}
@@ -110,7 +114,9 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 async function loadPrivateKey(): Promise<CryptoKey> {
-  const encodedSecret = Deno.env.get("WHATSAPP_FLOW_PRIVATE_KEY_B64");
+  const encodedSecret = Deno.env.get(
+    "WHATSAPP_FLOW_PRIVATE_KEY_B64",
+  );
 
   if (!encodedSecret) {
     throw new Error("Flow encryption configuration is missing.");
@@ -147,8 +153,14 @@ async function decryptFlowRequest(envelope: FlowEnvelope) {
 
   const privateKey = await loadPrivateKey();
 
-  const encryptedAesKey = base64ToBytes(envelope.encrypted_aes_key);
-  const encryptedFlowData = base64ToBytes(envelope.encrypted_flow_data);
+  const encryptedAesKey = base64ToBytes(
+    envelope.encrypted_aes_key,
+  );
+
+  const encryptedFlowData = base64ToBytes(
+    envelope.encrypted_flow_data,
+  );
+
   const iv = base64ToBytes(envelope.initial_vector);
 
   if (iv.length !== 16) {
@@ -249,30 +261,19 @@ async function verifyMetaSignature(
   );
 }
 
-/**
- * Meta's flow_token_signature is optional.
- * If Meta supplies it, verify its HS256 signature and
- * confirm that its signed flow_token matches the request.
- */
 async function verifyFlowTokenSignature(
   flowToken: string,
   tokenSignature?: string,
 ): Promise<boolean> {
-  if (!tokenSignature) {
-    return true;
-  }
+  if (!tokenSignature) return true;
 
   const appSecret = Deno.env.get("META_APP_SECRET");
 
-  if (!appSecret) {
-    return false;
-  }
+  if (!appSecret) return false;
 
   const parts = tokenSignature.split(".");
 
-  if (parts.length !== 3) {
-    return false;
-  }
+  if (parts.length !== 3) return false;
 
   try {
     const header = JSON.parse(
@@ -283,13 +284,9 @@ async function verifyFlowTokenSignature(
       decoder.decode(base64UrlToBytes(parts[1])),
     );
 
-    if (header.alg !== "HS256") {
-      return false;
-    }
+    if (header.alg !== "HS256") return false;
 
-    if (payload.flow_token !== flowToken) {
-      return false;
-    }
+    if (payload.flow_token !== flowToken) return false;
 
     const key = await crypto.subtle.importKey(
       "raw",
@@ -342,19 +339,23 @@ async function getValidIntent(
 
   const { data, error } = await supabase
     .from("whatsapp_transaction_intents")
-    .select("id, whatsapp_id, status, flow_token_expires_at")
+    .select(`
+      id,
+      whatsapp_id,
+      status,
+      flow_token_expires_at,
+      service_type,
+      amount,
+      transaction_payload
+    `)
     .eq("flow_token_hash", tokenHash)
     .maybeSingle();
 
-  if (error || !data) {
-    return null;
-  }
+  if (error || !data) return null;
 
   const intent = data as IntentRecord;
 
-  if (intent.status !== "pending") {
-    return null;
-  }
+  if (intent.status !== "pending") return null;
 
   if (
     !intent.flow_token_expires_at ||
@@ -363,7 +364,112 @@ async function getValidIntent(
     return null;
   }
 
+  if (
+    !intent.transaction_payload ||
+    typeof intent.transaction_payload !== "object" ||
+    Array.isArray(intent.transaction_payload)
+  ) {
+    return null;
+  }
+
+  if (
+    !Number.isFinite(Number(intent.amount)) ||
+    Number(intent.amount) <= 0
+  ) {
+    return null;
+  }
+
   return intent;
+}
+
+function buildReviewData(intent: IntentRecord) {
+  const payload = intent.transaction_payload ?? {};
+
+  const serviceNames: Record<string, string> = {
+    airtime: "Airtime purchase",
+    data: "Data purchase",
+    electricity: "Electricity payment",
+    cable: "Cable TV subscription",
+    education: "Education payment",
+    "recharge-card": "Recharge card",
+    "send-money": "Money transfer",
+  };
+
+  const recipientKeys = [
+    "recipient",
+    "phone_number",
+    "phone",
+    "meter_number",
+    "smartcard_number",
+    "account_number",
+    "customer_id",
+    "beneficiary",
+  ];
+
+  let recipient = "";
+
+  for (const key of recipientKeys) {
+    const value = payload[key];
+
+    if (
+      typeof value === "string" ||
+      typeof value === "number"
+    ) {
+      recipient = String(value).trim();
+
+      if (recipient) break;
+    }
+  }
+
+  const amount = Number(intent.amount);
+
+  const feeKeys = [
+    "fee",
+    "transaction_fee",
+    "service_fee",
+  ];
+
+  let fee: number | null = null;
+
+  for (const key of feeKeys) {
+    const value = payload[key];
+
+    if (
+      typeof value === "number" ||
+      (typeof value === "string" && value.trim() !== "")
+    ) {
+      const parsed = Number(value);
+
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        fee = parsed;
+        break;
+      }
+    }
+  }
+
+  const money = (value: number) =>
+    `₦${value.toLocaleString("en-NG", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+
+  return {
+    service_label:
+      serviceNames[intent.service_type] ??
+      "IyanjuPay transaction",
+
+    recipient_label:
+      recipient.slice(0, 80) || "Recipient details",
+
+    amount_label: money(amount),
+
+    fee_label:
+      fee === null
+        ? "Not separately itemized"
+        : money(fee),
+
+    total_label: money(amount),
+  };
 }
 
 function flowScreen(
@@ -416,7 +522,7 @@ async function processFlowRequest(
 ): Promise<Record<string, unknown>> {
   const action = body.action?.toUpperCase();
 
-  // Health checks do not require a transaction token.
+  // Meta endpoint health check.
   if (action === "PING") {
     return {
       data: {
@@ -425,10 +531,14 @@ async function processFlowRequest(
     };
   }
 
-  // Acknowledge asynchronous Flow error notifications.
+  // Acknowledge Flow error notifications.
   if (
     (action === "DATA_EXCHANGE" || action === "INIT") &&
-    body.data?.error
+    (
+      body.data?.error ||
+      body.data?.error_key ||
+      body.data?.error_message
+    )
   ) {
     return {
       data: {
@@ -447,19 +557,26 @@ async function processFlowRequest(
   );
 
   if (!tokenSignatureValid) {
-    throw new InvalidFlowTokenError("Invalid Flow token signature.");
+    throw new InvalidFlowTokenError(
+      "Invalid Flow token signature.",
+    );
   }
 
   const intent = await getValidIntent(body.flow_token);
 
   if (!intent) {
-    throw new InvalidFlowTokenError("Invalid or expired Flow token.");
+    throw new InvalidFlowTokenError(
+      "Invalid or expired Flow token.",
+    );
   }
 
+  const reviewData = buildReviewData(intent);
+
+  // Open transaction review.
   if (action === "INIT" || action === "BACK") {
     return {
-      screen: "PIN_ENTRY",
-      data: {},
+      screen: "REVIEW",
+      data: reviewData,
     };
   }
 
@@ -469,6 +586,14 @@ async function processFlowRequest(
       "error",
       "Unsupported request. Please start again.",
     );
+  }
+
+  // Move from transaction review to PIN entry.
+  if (body.screen === "REVIEW") {
+    return {
+      screen: "PIN_ENTRY",
+      data: reviewData,
+    };
   }
 
   if (body.screen !== "PIN_ENTRY") {
@@ -546,7 +671,9 @@ async function processFlowRequest(
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return new Response("ok", {
+      headers: corsHeaders,
+    });
   }
 
   if (req.method !== "POST") {
@@ -560,8 +687,10 @@ Deno.serve(async (req: Request) => {
       return jsonError("Invalid request.", 400);
     }
 
-    // Meta requires HMAC verification for Flow endpoint requests.
-    const signature = req.headers.get("x-hub-signature-256");
+    // Verify Meta's HMAC signature.
+    const signature = req.headers.get(
+      "x-hub-signature-256",
+    );
 
     const signatureValid = await verifyMetaSignature(
       rawBody,
@@ -574,19 +703,24 @@ Deno.serve(async (req: Request) => {
 
     const envelope = JSON.parse(rawBody) as FlowEnvelope;
 
-    let decrypted: Awaited<ReturnType<typeof decryptFlowRequest>>;
+    let decrypted: Awaited<
+      ReturnType<typeof decryptFlowRequest>
+    >;
 
     try {
       decrypted = await decryptFlowRequest(envelope);
     } catch {
-      return new Response("Unable to decrypt Flow request.", {
-        status: 421,
-        headers: {
-          ...corsHeaders,
-          "Content-Type": "text/plain",
-          "Cache-Control": "no-store",
+      return new Response(
+        "Unable to decrypt Flow request.",
+        {
+          status: 421,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "text/plain",
+            "Cache-Control": "no-store",
+          },
         },
-      });
+      );
     }
 
     let response: Record<string, unknown>;
@@ -595,14 +729,17 @@ Deno.serve(async (req: Request) => {
       response = await processFlowRequest(decrypted.body);
     } catch (error) {
       if (error instanceof InvalidFlowTokenError) {
-        return new Response("Invalid or expired Flow token.", {
-          status: 427,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": "text/plain",
-            "Cache-Control": "no-store",
+        return new Response(
+          "Invalid or expired Flow token.",
+          {
+            status: 427,
+            headers: {
+              ...corsHeaders,
+              "Content-Type": "text/plain",
+              "Cache-Control": "no-store",
+            },
           },
-        });
+        );
       }
 
       response = flowScreen(
@@ -627,7 +764,10 @@ Deno.serve(async (req: Request) => {
       },
     });
   } catch {
-    // Never log request bodies, decrypted payloads or PIN values.
-    return jsonError("Unable to process Flow request.", 400);
+    // Never log PINs, decrypted payloads or request bodies.
+    return jsonError(
+      "Unable to process Flow request.",
+      400,
+    );
   }
 });

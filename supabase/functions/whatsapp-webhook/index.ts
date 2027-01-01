@@ -415,6 +415,138 @@ function formatNaira(amount: number): string {
   })}`;
 }
 
+async function getWhatsAppBalance(
+  supabase: ReturnType<typeof adminClient>,
+  userId: string,
+): Promise<string> {
+  const { data: wallet, error } = await supabase
+    .from("wallets")
+    .select("balance, held_balance, currency, status")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("WhatsApp wallet lookup failed:", error.message);
+    throw new Error("Your wallet balance is temporarily unavailable.");
+  }
+
+  if (!wallet) {
+    return (
+      "We couldn't find an IyanjuPay wallet linked to your account.\n\n" +
+      "Please contact IyanjuPay support."
+    );
+  }
+
+  const currency = wallet.currency || "NGN";
+  const available = Number(wallet.balance ?? 0);
+  const held = Number(wallet.held_balance ?? 0);
+
+  if (
+    !Number.isFinite(available) ||
+    !Number.isFinite(held) ||
+    available < 0 ||
+    held < 0
+  ) {
+    throw new Error("Wallet balance information is invalid.");
+  }
+
+  const formatAmount = (value: number) =>
+    currency === "NGN"
+      ? formatNaira(value)
+      : `${currency} ${value.toLocaleString("en-NG", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+
+  return (
+    "💰 *IYANJUPAY WALLET BALANCE*\n\n" +
+    `Available balance: *${formatAmount(available)}*\n` +
+    `Held balance: ${formatAmount(held)}\n` +
+    `Wallet status: ${String(wallet.status || "unknown").toUpperCase()}\n\n` +
+    "Reply MENU to continue."
+  );
+}
+
+async function getWhatsAppHistory(
+  supabase: ReturnType<typeof adminClient>,
+  userId: string,
+): Promise<string> {
+  const { data: transactions, error } = await supabase
+    .from("transactions")
+    .select(
+      "amount, transaction_type, description, status, reference_number, created_at, currency, category",
+    )
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(10);
+
+  if (error) {
+    console.error("WhatsApp transaction history lookup failed:", error.message);
+    throw new Error("Your transaction history is temporarily unavailable.");
+  }
+
+  if (!transactions || transactions.length === 0) {
+    return (
+      "📄 *TRANSACTION HISTORY*\n\n" +
+      "You don't have any transactions to display yet.\n\n" +
+      "Reply MENU to continue."
+    );
+  }
+
+  const entries = transactions.map((transaction, index) => {
+    const amount = Number(transaction.amount ?? 0);
+    const currency = transaction.currency || "NGN";
+
+    const formattedAmount = currency === "NGN"
+      ? formatNaira(amount)
+      : `${currency} ${amount.toLocaleString("en-NG", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+
+    const type = String(
+      transaction.category || transaction.transaction_type || "Transaction",
+    )
+      .replace(/[-_]/g, " ")
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+    const status = String(transaction.status || "unknown").toUpperCase();
+
+    const description = String(
+      transaction.description ||
+        transaction.transaction_type ||
+        "IyanjuPay transaction",
+    ).slice(0, 90);
+
+    const date = transaction.created_at
+      ? new Date(transaction.created_at).toLocaleString("en-NG", {
+          dateStyle: "medium",
+          timeStyle: "short",
+          timeZone: "Africa/Lagos",
+        })
+      : "Date unavailable";
+
+    const reference = transaction.reference_number
+      ? `Reference: ${String(transaction.reference_number).slice(0, 32)}\n`
+      : "";
+
+    return (
+      `*${index + 1}. ${type}*\n` +
+      `Amount: ${formattedAmount}\n` +
+      `Description: ${description}\n` +
+      `Status: ${status}\n` +
+      reference +
+      `Date: ${date}`
+    );
+  });
+
+  return (
+    "📄 *YOUR LAST 10 TRANSACTIONS*\n\n" +
+    entries.join("\n\n──────────────\n\n") +
+    "\n\nReply BALANCE to view your wallet balance or MENU to continue."
+  );
+}
+
 function parseTransferAmount(input: string): number | null {
   const normalized = input.replace(/[₦,\s]/g, "");
 
@@ -465,9 +597,13 @@ async function handleSendMoneyConversation(
   if (session.current_step === "send_money_destination") {
     if (input === "1" || /^iyanju ?pay$/i.test(input)) {
       await saveWhatsAppSession(
-        supabase, whatsappId, customer.user_id, "internal_recipient",
+        supabase,
+        whatsappId,
+        customer.user_id,
+        "internal_recipient",
         { destination: "iyanjupay" },
       );
+
       return (
         "*Send to IyanjuPay wallet*\n\n" +
         "Enter the recipient's 8-digit IyanjuPay wallet ID."
@@ -483,7 +619,10 @@ async function handleSendMoneyConversation(
       }
 
       await saveWhatsAppSession(
-        supabase, whatsappId, customer.user_id, "bank_selection",
+        supabase,
+        whatsappId,
+        customer.user_id,
+        "bank_selection",
         { destination: "other_bank", banks },
       );
 
@@ -507,17 +646,26 @@ async function handleSendMoneyConversation(
     }
 
     const result = await callWhatsAppBankGateway(
-      whatsappId, "resolve_iyanjupay_recipient", { wallet_id: input },
+      whatsappId,
+      "resolve_iyanjupay_recipient",
+      { wallet_id: input },
     );
 
     const recipient = result.recipient;
 
-    if (!recipient?.wallet_id || recipient.wallet_id !== input || !recipient?.name) {
+    if (
+      !recipient?.wallet_id ||
+      recipient.wallet_id !== input ||
+      !recipient?.name
+    ) {
       return "We couldn't verify that IyanjuPay wallet.\n\nCheck the wallet ID and try again.";
     }
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "internal_transfer_amount",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "internal_transfer_amount",
       {
         destination: "iyanjupay",
         recipient_wallet_id: recipient.wallet_id,
@@ -537,7 +685,10 @@ async function handleSendMoneyConversation(
     if (amount === null) return "Enter a valid transfer amount.\n\nExample: 5000";
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "internal_transfer_narration",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "internal_transfer_narration",
       { ...data, amount },
     );
 
@@ -549,10 +700,15 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "internal_transfer_narration") {
     const narration = /^skip$/i.test(input) ? "" : input;
-    if (narration.length > 100) return "Please keep the narration within 100 characters.";
+    if (narration.length > 100) {
+      return "Please keep the narration within 100 characters.";
+    }
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "internal_transfer_review",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "internal_transfer_review",
       { ...data, narration },
     );
 
@@ -575,20 +731,27 @@ async function handleSendMoneyConversation(
         "No money has been debited.\n\nDo not send your PIN in this chat."
       );
     }
+
     return "Reply CONFIRM to continue or CANCEL to stop.";
   }
 
   if (session.current_step === "bank_selection") {
-    const banks = Array.isArray(data.banks) ? data.banks as WhatsAppBank[] : [];
+    const banks = Array.isArray(data.banks)
+      ? data.banks as WhatsAppBank[]
+      : [];
+
     const normalized = input.toLowerCase().replace(/\s+/g, " ").trim();
 
     const exact = banks.filter(
-      (bank) => bank.name.toLowerCase().replace(/\s+/g, " ").trim() === normalized,
+      (bank) =>
+        bank.name.toLowerCase().replace(/\s+/g, " ").trim() === normalized,
     );
 
     const matches = exact.length > 0
       ? exact
-      : banks.filter((bank) => bank.name.toLowerCase().includes(normalized));
+      : banks.filter((bank) =>
+          bank.name.toLowerCase().includes(normalized)
+        );
 
     if (matches.length !== 1) {
       if (matches.length > 1) {
@@ -598,6 +761,7 @@ async function handleSendMoneyConversation(
           "\n\nPlease type the full bank name."
         );
       }
+
       return (
         "I couldn't identify that bank.\n\n" +
         "Please type the full bank name, for example Access Bank or Zenith Bank."
@@ -607,7 +771,10 @@ async function handleSendMoneyConversation(
     const selectedBank = matches[0];
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "bank_account_number",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "bank_account_number",
       {
         destination: "other_bank",
         bank_code: selectedBank.code,
@@ -620,13 +787,18 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_account_number") {
     const accountNumber = input.replace(/\s/g, "");
+
     if (!/^\d{10}$/.test(accountNumber)) {
       return "Please enter a valid 10-digit bank account number.";
     }
 
     const result = await callWhatsAppBankGateway(
-      whatsappId, "resolve_account",
-      { account_number: accountNumber, bank_code: data.bank_code },
+      whatsappId,
+      "resolve_account",
+      {
+        account_number: accountNumber,
+        bank_code: data.bank_code,
+      },
     );
 
     const account = result.account;
@@ -640,7 +812,10 @@ async function handleSendMoneyConversation(
     }
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "bank_transfer_amount",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "bank_transfer_amount",
       {
         destination: "other_bank",
         bank_code: account.bank_code,
@@ -660,10 +835,16 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_transfer_amount") {
     const amount = parseTransferAmount(input);
-    if (amount === null) return "Enter a valid transfer amount.\n\nExample: 5000";
+
+    if (amount === null) {
+      return "Enter a valid transfer amount.\n\nExample: 5000";
+    }
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "bank_transfer_narration",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "bank_transfer_narration",
       { ...data, amount },
     );
 
@@ -675,10 +856,16 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_transfer_narration") {
     const narration = /^skip$/i.test(input) ? "" : input;
-    if (narration.length > 100) return "Please keep the narration within 100 characters.";
+
+    if (narration.length > 100) {
+      return "Please keep the narration within 100 characters.";
+    }
 
     await saveWhatsAppSession(
-      supabase, whatsappId, customer.user_id, "bank_transfer_review",
+      supabase,
+      whatsappId,
+      customer.user_id,
+      "bank_transfer_review",
       { ...data, narration },
     );
 
@@ -705,11 +892,16 @@ async function handleSendMoneyConversation(
         "No money has been debited.\n\nDo not send your PIN in this chat."
       );
     }
+
     return "Reply CONFIRM to continue or CANCEL to stop.";
   }
 
   await deleteWhatsAppSession(supabase, whatsappId);
-  return "Your previous banking session could not be continued.\n\nReply MENU and start again.";
+
+  return (
+    "Your previous banking session could not be continued.\n\n" +
+    "Reply MENU and start again."
+  );
 }
 
 async function handleIncomingText(
@@ -721,7 +913,9 @@ async function handleIncomingText(
   const command = normalizedInput.toLowerCase().replace(/\s+/g, " ").trim();
 
   const activeConversation = await handleSendMoneyConversation(
-    supabase, whatsappId, normalizedInput,
+    supabase,
+    whatsappId,
+    normalizedInput,
   );
 
   if (activeConversation) return activeConversation;
@@ -778,25 +972,28 @@ async function handleIncomingText(
 
   if (["balance", "wallet", "my balance"].includes(command)) {
     const customer = await getWhatsAppCustomer(supabase, whatsappId);
+
     if (!customer) {
-      return "Your WhatsApp number is not linked to an IyanjuPay account.\n\nSend LINK to connect your account first.";
+      return (
+        "Your WhatsApp number is not linked to an IyanjuPay account.\n\n" +
+        "Send LINK to connect your account first."
+      );
     }
-    return (
-      "💰 *IyanjuPay Wallet*\n\n" +
-      "Your wallet balance display is being connected to the secure wallet service.\n\n" +
-      "No transaction has been made."
-    );
+
+    return await getWhatsAppBalance(supabase, customer.user_id);
   }
 
   if (["history", "transactions", "transaction history"].includes(command)) {
     const customer = await getWhatsAppCustomer(supabase, whatsappId);
+
     if (!customer) {
-      return "Your WhatsApp number is not linked to an IyanjuPay account.\n\nSend LINK to connect your account first.";
+      return (
+        "Your WhatsApp number is not linked to an IyanjuPay account.\n\n" +
+        "Send LINK to connect your account first."
+      );
     }
-    return (
-      "📄 *Transaction History*\n\n" +
-      "Your WhatsApp transaction history display is being connected to the secure transaction service."
-    );
+
+    return await getWhatsAppHistory(supabase, customer.user_id);
   }
 
   const selectedService = getServiceSelection(command);
@@ -813,7 +1010,11 @@ async function handleIncomingText(
 
     if (selectedService.type === "send-money") {
       await saveWhatsAppSession(
-        supabase, whatsappId, customer.user_id, "send_money_destination", {},
+        supabase,
+        whatsappId,
+        customer.user_id,
+        "send_money_destination",
+        {},
       );
 
       return (
@@ -823,7 +1024,10 @@ async function handleIncomingText(
       );
     }
 
-    return serviceHandoffMessage(selectedService.label, selectedService.type);
+    return serviceHandoffMessage(
+      selectedService.label,
+      selectedService.type,
+    );
   }
 
   const customer = await getWhatsAppCustomer(supabase, whatsappId);
@@ -847,7 +1051,8 @@ function redactWebhookPayload(
             ? entry.changes.map((change: any) => ({
                 field: change?.field ?? null,
                 value: {
-                  messaging_product: change?.value?.messaging_product ?? null,
+                  messaging_product:
+                    change?.value?.messaging_product ?? null,
                   metadata: change?.value?.metadata ?? null,
                   messages: Array.isArray(change?.value?.messages)
                     ? change.value.messages.map((message: any) => ({
@@ -903,13 +1108,19 @@ async function processIncomingMessages(
       for (const message of messages) {
         const recipient = message?.from;
 
-        if (typeof recipient !== "string" || !/^\d{7,15}$/.test(recipient)) {
+        if (
+          typeof recipient !== "string" ||
+          !/^\d{7,15}$/.test(recipient)
+        ) {
           continue;
         }
 
         let incomingText = "";
 
-        if (message.type === "text" && typeof message.text?.body === "string") {
+        if (
+          message.type === "text" &&
+          typeof message.text?.body === "string"
+        ) {
           incomingText = message.text.body.trim();
         } else if (
           message.type === "interactive" &&
@@ -939,7 +1150,12 @@ async function processIncomingMessages(
           continue;
         }
 
-        const reply = await handleIncomingText(supabase, recipient, incomingText);
+        const reply = await handleIncomingText(
+          supabase,
+          recipient,
+          incomingText,
+        );
+
         await sendWhatsAppText(recipient, reply);
         repliesSent++;
       }
@@ -951,7 +1167,10 @@ async function processIncomingMessages(
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { status: 200, headers: corsHeaders });
+    return new Response("ok", {
+      status: 200,
+      headers: corsHeaders,
+    });
   }
 
   if (req.method === "GET") {
@@ -966,7 +1185,12 @@ Deno.serve(async (req: Request) => {
       return textResponse("Webhook configuration error", 500);
     }
 
-    if (mode === "subscribe" && token && challenge && safeEqual(token, verifyToken)) {
+    if (
+      mode === "subscribe" &&
+      token &&
+      challenge &&
+      safeEqual(token, verifyToken)
+    ) {
       return textResponse(challenge, 200);
     }
 
@@ -974,7 +1198,10 @@ Deno.serve(async (req: Request) => {
   }
 
   if (req.method !== "POST") {
-    return jsonResponse({ success: false, error: "Method not allowed" }, 405);
+    return jsonResponse(
+      { success: false, error: "Method not allowed" },
+      405,
+    );
   }
 
   try {
@@ -982,13 +1209,22 @@ Deno.serve(async (req: Request) => {
 
     if (!appSecret) {
       console.error("META_APP_SECRET is not configured.");
-      return jsonResponse({ success: false, error: "Webhook verification is unavailable" }, 503);
+      return jsonResponse(
+        {
+          success: false,
+          error: "Webhook verification is unavailable",
+        },
+        503,
+      );
     }
 
     const rawBody = await req.text();
 
     if (!rawBody) {
-      return jsonResponse({ success: false, error: "Empty webhook payload" }, 400);
+      return jsonResponse(
+        { success: false, error: "Empty webhook payload" },
+        400,
+      );
     }
 
     const validSignature = await verifyMetaSignature(
@@ -998,25 +1234,36 @@ Deno.serve(async (req: Request) => {
     );
 
     if (!validSignature) {
-      return jsonResponse({ success: false, error: "Invalid webhook signature" }, 401);
+      return jsonResponse(
+        { success: false, error: "Invalid webhook signature" },
+        401,
+      );
     }
 
     let payload: Record<string, any>;
 
     try {
       const parsed = JSON.parse(rawBody);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed)
+      ) {
         throw new Error("Invalid payload structure");
       }
+
       payload = parsed;
     } catch {
-      return jsonResponse({ success: false, error: "Invalid JSON webhook payload" }, 400);
+      return jsonResponse(
+        { success: false, error: "Invalid JSON webhook payload" },
+        400,
+      );
     }
 
     const payloadHash = await sha256Hex(rawBody);
     const supabase = adminClient();
 
-    // Insert the event once. A newly inserted event MUST be processed below.
     const { data: inserted, error: insertError } = await supabase
       .from("whatsapp_webhook_events")
       .upsert(
@@ -1034,8 +1281,18 @@ Deno.serve(async (req: Request) => {
       .select("id");
 
     if (insertError) {
-      console.error("Webhook event persistence failed:", insertError.message);
-      return jsonResponse({ success: false, error: "Webhook event could not be stored" }, 503);
+      console.error(
+        "Webhook event persistence failed:",
+        insertError.message,
+      );
+
+      return jsonResponse(
+        {
+          success: false,
+          error: "Webhook event could not be stored",
+        },
+        503,
+      );
     }
 
     const isNewEvent = Array.isArray(inserted) && inserted.length > 0;
@@ -1054,15 +1311,24 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (lookupError || !existing) {
-        console.error("Existing event lookup failed:", lookupError?.message);
-        return jsonResponse({ success: false, error: "Webhook event status could not be checked" }, 503);
+        console.error(
+          "Existing event lookup failed:",
+          lookupError?.message,
+        );
+
+        return jsonResponse(
+          {
+            success: false,
+            error: "Webhook event status could not be checked",
+          },
+          503,
+        );
       }
 
       eventId = existing.id;
       currentStatus = existing.processing_status;
     }
 
-    // Existing deliveries are duplicates. New inserts are never skipped here.
     if (
       !isNewEvent &&
       (
@@ -1079,23 +1345,36 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!eventId) {
-      return jsonResponse({ success: false, error: "Webhook event ID is unavailable" }, 503);
+      return jsonResponse(
+        {
+          success: false,
+          error: "Webhook event ID is unavailable",
+        },
+        503,
+      );
     }
 
-    // Claim the event. Increment attempts for operational visibility.
     const { data: claimed, error: claimError } = await supabase
       .from("whatsapp_webhook_events")
       .update({
         processing_status: "processing",
-        attempts: (isNewEvent ? 0 : 1),
+        attempts: isNewEvent ? 0 : 1,
         last_error: null,
       })
       .eq("id", eventId)
       .eq("processing_status", isNewEvent ? "pending" : "failed")
       .select("id");
 
-    if (claimError || !claimed || claimed.length === 0) {
-      console.error("Webhook event claim failed:", claimError?.message);
+    if (
+      claimError ||
+      !claimed ||
+      claimed.length === 0
+    ) {
+      console.error(
+        "Webhook event claim failed:",
+        claimError?.message,
+      );
+
       return jsonResponse({
         success: true,
         duplicate_delivery: true,
@@ -1104,7 +1383,10 @@ Deno.serve(async (req: Request) => {
     }
 
     try {
-      const repliesSent = await processIncomingMessages(payload, supabase);
+      const repliesSent = await processIncomingMessages(
+        payload,
+        supabase,
+      );
 
       const { error: completionError } = await supabase
         .from("whatsapp_webhook_events")
@@ -1116,11 +1398,18 @@ Deno.serve(async (req: Request) => {
         .eq("id", eventId);
 
       if (completionError) {
-        console.error("Event completion update failed:", completionError.message);
-        return jsonResponse({
-          success: false,
-          error: "Message was handled but event status could not be updated",
-        }, 503);
+        console.error(
+          "Event completion update failed:",
+          completionError.message,
+        );
+
+        return jsonResponse(
+          {
+            success: false,
+            error: "Message was handled but event status could not be updated",
+          },
+          503,
+        );
       }
 
       return jsonResponse({
@@ -1134,7 +1423,10 @@ Deno.serve(async (req: Request) => {
         ? processingError.message
         : "Unknown message-processing error";
 
-      console.error("WhatsApp message processing failed:", errorMessage);
+      console.error(
+        "WhatsApp message processing failed:",
+        errorMessage,
+      );
 
       await supabase
         .from("whatsapp_webhook_events")
@@ -1144,10 +1436,23 @@ Deno.serve(async (req: Request) => {
         })
         .eq("id", eventId);
 
-      return jsonResponse({ success: false, error: "WhatsApp message processing failed" }, 503);
+      return jsonResponse(
+        {
+          success: false,
+          error: "WhatsApp message processing failed",
+        },
+        503,
+      );
     }
   } catch (error) {
     console.error("WhatsApp webhook receiver error:", error);
-    return jsonResponse({ success: false, error: "Webhook receiver failed" }, 503);
+
+    return jsonResponse(
+      {
+        success: false,
+        error: "Webhook receiver failed",
+      },
+      503,
+    );
   }
 });

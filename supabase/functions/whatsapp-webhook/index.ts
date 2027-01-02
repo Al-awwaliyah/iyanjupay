@@ -1,5 +1,5 @@
-
 import { adminClient } from "../_shared/auth.ts";
+import { getWhatsAppPlatformSettings } from "../_shared/whatsapp-admin.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1477,8 +1477,35 @@ async function handleIncomingText(
   whatsappId: string,
   incomingText: string,
 ): Promise<string> {
+  const settings = await getWhatsAppPlatformSettings(supabase);
+
+  if (!settings.is_enabled) {
+    return "WhatsApp Banking is temporarily disabled. Please use the IyanjuPay app or try again later.";
+  }
+
   const normalizedInput = incomingText.trim();
   const command = normalizedInput.toLowerCase().replace(/\s+/g, " ").trim();
+
+  // Check the active session before processing any new command.
+  const activeSession = await getWhatsAppSession(supabase, whatsappId);
+
+  if (activeSession && SERVICE_TYPES.includes(activeSession.service_type)) {
+    const activeService = activeSession.service_type as keyof typeof settings.service_controls;
+
+    if (!settings.service_controls[activeService]) {
+      if (["cancel", "stop", "abort"].includes(command)) {
+        await deleteWhatsAppSession(supabase, whatsappId);
+        return "Your session has been cancelled. No money was debited.";
+      }
+
+      if (["menu", "main menu", "restart"].includes(command)) {
+        await deleteWhatsAppSession(supabase, whatsappId);
+        return mainMenu(true);
+      }
+
+      return "This WhatsApp Banking service is temporarily unavailable.";
+    }
+  }
 
   // Existing sessions are handled before new menu selections.
   const activeSendMoney = await handleSendMoneyConversation(
@@ -1570,6 +1597,13 @@ async function handleIncomingText(
   const selectedService = getServiceSelection(command);
 
   if (selectedService) {
+    const serviceType = selectedService.type as keyof typeof settings.service_controls;
+
+    // Enforce the service switch before customer lookup or service startup.
+    if (!settings.service_controls[serviceType]) {
+      return "This WhatsApp Banking service is temporarily unavailable.";
+    }
+
     const customer = await getWhatsAppCustomer(supabase, whatsappId);
 
     if (!customer) {
@@ -1714,10 +1748,14 @@ async function processIncomingMessages(
         ) {
           incomingText = message.button.text;
         } else {
-          await sendWhatsAppText(
-            recipient,
-            "Please send a text message to use WhatsApp Banking.\n\nReply MENU to view available services.",
-          );
+          // Non-text messages still respect the global WhatsApp switch.
+          const settings = await getWhatsAppPlatformSettings(supabase);
+
+          const responseMessage = settings.is_enabled
+            ? "Please send a text message to use WhatsApp Banking.\n\nReply MENU to view available services."
+            : "WhatsApp Banking is temporarily disabled. Please use the IyanjuPay app or try again later.";
+
+          await sendWhatsAppText(recipient, responseMessage);
           repliesSent++;
           continue;
         }

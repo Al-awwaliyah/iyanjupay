@@ -1,5 +1,6 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { assertWhatsAppServiceEnabled } from "../_shared/whatsapp-admin.ts";
 import { flw } from "../_shared/auth.ts";
 
 type Body = Record<string, unknown>;
@@ -317,6 +318,9 @@ Deno.serve(async (req: Request) => {
       admin,
       whatsappId,
     );
+
+    // All WhatsApp bank lookup actions are part of Send Money.
+    await assertWhatsAppServiceEnabled(admin, "send-money");
 
     if (action === "banks") {
       const banks = await getNigerianBanks();

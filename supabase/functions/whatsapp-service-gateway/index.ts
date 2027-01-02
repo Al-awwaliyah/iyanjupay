@@ -1,5 +1,6 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { assertWhatsAppServiceEnabled } from "../_shared/whatsapp-admin.ts";
 import {
   get,
   post,
@@ -836,6 +837,14 @@ Deno.serve(async (req: Request) => {
     if (linkError || !link?.user_id) {
       throw new Error("This WhatsApp number is not linked to an IyanjuPay account.");
     }
+    // Enforce global WhatsApp status and the selected service control.
+    await assertWhatsAppServiceEnabled(admin, service as
+      | "airtime"
+      | "data"
+      | "electricity"
+      | "cable"
+      | "education"
+      | "recharge-card");
 
     let result: Body;
 

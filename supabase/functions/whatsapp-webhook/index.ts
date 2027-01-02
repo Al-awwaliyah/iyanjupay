@@ -19,17 +19,20 @@ const SERVICES = [
   { key: "7", type: "recharge-card", label: "Recharge Cards" },
 ] as const;
 
-type WhatsAppBank = {
-  code: string;
-  name: string;
-};
-
+type WhatsAppBank = { code: string; name: string };
 type SessionData = Record<string, any>;
 
-function jsonResponse(
-  body: Record<string, unknown>,
-  status = 200,
-): Response {
+const SERVICE_TYPES = [
+  "airtime",
+  "data",
+  "electricity",
+  "cable",
+  "education",
+  "recharge-card",
+  "send-money",
+];
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: corsHeaders,
@@ -49,14 +52,12 @@ function textResponse(body: string, status = 200): Response {
 function safeEqual(a: string, b: string): boolean {
   const left = new TextEncoder().encode(a);
   const right = new TextEncoder().encode(b);
-
   if (left.length !== right.length) return false;
 
   let difference = 0;
   for (let i = 0; i < left.length; i++) {
     difference |= left[i] ^ right[i];
   }
-
   return difference === 0;
 }
 
@@ -126,10 +127,7 @@ async function sendWhatsAppText(
         recipient_type: "individual",
         to: recipient,
         type: "text",
-        text: {
-          preview_url: false,
-          body: message,
-        },
+        text: { preview_url: false, body: message },
       }),
     },
   );
@@ -156,10 +154,7 @@ async function handlePairingCode(
 
   const { data, error } = await supabase.rpc(
     "consume_whatsapp_pairing_code",
-    {
-      p_code_hash: codeHash,
-      p_whatsapp_id: whatsappId,
-    },
+    { p_code_hash: codeHash, p_whatsapp_id: whatsappId },
   );
 
   if (error) {
@@ -289,17 +284,6 @@ function getServiceSelection(command: string) {
   return SERVICES.find((service) => service.type === serviceType);
 }
 
-function serviceHandoffMessage(label: string, serviceType: string): string {
-  return (
-    `*${label}*\n\n` +
-    `You selected ${label}.\n\n` +
-    "This service's complete WhatsApp transaction flow is still being connected. " +
-    "No money will be charged through this message.\n\n" +
-    `Service: ${serviceType}\n\n` +
-    "Reply MENU to return to the main menu."
-  );
-}
-
 async function callWhatsAppBankGateway(
   whatsappId: string,
   action: "banks" | "resolve_account" | "resolve_iyanjupay_recipient",
@@ -320,11 +304,7 @@ async function callWhatsAppBankGateway(
         "Content-Type": "application/json",
         "x-whatsapp-internal-secret": internalSecret,
       },
-      body: JSON.stringify({
-        whatsapp_id: whatsappId,
-        action,
-        ...extra,
-      }),
+      body: JSON.stringify({ whatsapp_id: whatsappId, action, ...extra }),
     },
   );
 
@@ -339,20 +319,66 @@ async function callWhatsAppBankGateway(
   return result;
 }
 
+async function callWhatsAppServiceGateway(
+  whatsappId: string,
+  action: "billers" | "catalog" | "verify_customer",
+  service: string,
+  extra: Record<string, unknown> = {},
+): Promise<any> {
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const internalSecret = Deno.env.get("WHATSAPP_INTERNAL_SECRET");
+
+  if (!supabaseUrl || !internalSecret) {
+    throw new Error("Service configuration is incomplete.");
+  }
+
+  const response = await fetch(
+    `${supabaseUrl}/functions/v1/whatsapp-service-gateway`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-whatsapp-internal-secret": internalSecret,
+      },
+      body: JSON.stringify({
+        whatsapp_id: whatsappId,
+        action,
+        service,
+        ...extra,
+      }),
+    },
+  );
+
+  const result = await response.json();
+
+  if (!response.ok || !result.success) {
+    throw new Error(
+      result.error || "This service is temporarily unavailable.",
+    );
+  }
+
+  return result;
+}
+
 async function saveWhatsAppSession(
   supabase: ReturnType<typeof adminClient>,
   whatsappId: string,
   userId: string,
+  serviceType: string,
   step: string,
   transactionData: SessionData,
 ): Promise<void> {
+  if (!SERVICE_TYPES.includes(serviceType)) {
+    throw new Error("Unsupported WhatsApp service session.");
+  }
+
   const { error } = await supabase
     .from("whatsapp_conversation_sessions")
     .upsert(
       {
         whatsapp_id: whatsappId,
         user_id: userId,
-        service_type: "send-money",
+        service_type: serviceType,
         current_step: step,
         transaction_data: transactionData,
         expires_at: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
@@ -376,10 +402,7 @@ async function getWhatsAppSession(
     .eq("whatsapp_id", whatsappId)
     .maybeSingle();
 
-  if (error) {
-    throw new Error("Your banking session could not be retrieved.");
-  }
-
+  if (error) throw new Error("Your banking session could not be retrieved.");
   if (!data) return null;
 
   if (new Date(data.expires_at).getTime() <= Date.now()) {
@@ -413,6 +436,97 @@ function formatNaira(amount: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function parseTransferAmount(input: string): number | null {
+  const normalized = input.replace(/[₦,\s]/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+
+  const amount = Number(normalized);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
+    return null;
+  }
+
+  return amount;
+}
+
+function validPhone(input: string): boolean {
+  const phone = input.replace(/[\s+()-]/g, "");
+  return /^0\d{10}$/.test(phone) || /^234\d{10}$/.test(phone);
+}
+
+function normalizeChoice(input: string): string {
+  return input.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function getChoice<T extends Record<string, any>>(
+  input: string,
+  items: T[],
+): T | null {
+  if (!items.length) return null;
+
+  const index = Number(input);
+  if (Number.isInteger(index) && index >= 1 && index <= items.length) {
+    return items[index - 1];
+  }
+
+  const normalized = normalizeChoice(input);
+
+  const exact = items.filter((item) => {
+    const values = [
+      item.id,
+      item.code,
+      item.name,
+      item.display_name,
+      item.provider,
+      item.provider_name,
+      item.network_name,
+    ].filter(Boolean);
+
+    return values.some((value) => normalizeChoice(String(value)) === normalized);
+  });
+
+  if (exact.length === 1) return exact[0];
+
+  const partial = items.filter((item) => {
+    const values = [
+      item.name,
+      item.display_name,
+      item.provider,
+      item.provider_name,
+      item.network_name,
+    ].filter(Boolean);
+
+    return values.some((value) =>
+      normalizeChoice(String(value)).includes(normalized)
+    );
+  });
+
+  return partial.length === 1 ? partial[0] : null;
+}
+
+function listOptions(items: any[], priceField = "price"): string {
+  return items.slice(0, 30).map((item, index) => {
+    const label = item.display_name || item.name || item.provider_name ||
+      item.provider || `Option ${index + 1}`;
+    const price = Number(item[priceField] ?? item.selling_price ?? 0);
+    const priceText = price > 0 ? ` — ${formatNaira(price)}` : "";
+    return `${index + 1}. ${label}${priceText}`;
+  }).join("\n");
+}
+
+function amountReview(
+  title: string,
+  data: SessionData,
+  details: string[],
+): string {
+  return (
+    `*Review ${title}*\n\n` +
+    details.join("\n") +
+    `\nAmount: ${formatNaira(Number(data.amount))}\n\n` +
+    "No money has been debited.\n\n" +
+    "Reply CONFIRM to confirm these details or CANCEL to stop."
+  );
 }
 
 async function getWhatsAppBalance(
@@ -496,7 +610,6 @@ async function getWhatsAppHistory(
   const entries = transactions.map((transaction, index) => {
     const amount = Number(transaction.amount ?? 0);
     const currency = transaction.currency || "NGN";
-
     const formattedAmount = currency === "NGN"
       ? formatNaira(amount)
       : `${currency} ${amount.toLocaleString("en-NG", {
@@ -511,7 +624,6 @@ async function getWhatsAppHistory(
       .replace(/\b\w/g, (letter) => letter.toUpperCase());
 
     const status = String(transaction.status || "unknown").toUpperCase();
-
     const description = String(
       transaction.description ||
         transaction.transaction_type ||
@@ -547,19 +659,7 @@ async function getWhatsAppHistory(
   );
 }
 
-function parseTransferAmount(input: string): number | null {
-  const normalized = input.replace(/[₦,\s]/g, "");
-
-  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
-
-  const amount = Number(normalized);
-
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
-    return null;
-  }
-
-  return amount;
-}
+/* --------------------------- SEND MONEY --------------------------- */
 
 async function handleSendMoneyConversation(
   supabase: ReturnType<typeof adminClient>,
@@ -567,7 +667,6 @@ async function handleSendMoneyConversation(
   incomingText: string,
 ): Promise<string | null> {
   const session = await getWhatsAppSession(supabase, whatsappId);
-
   if (!session || session.service_type !== "send-money") return null;
 
   const customer = await getWhatsAppCustomer(supabase, whatsappId);
@@ -597,13 +696,9 @@ async function handleSendMoneyConversation(
   if (session.current_step === "send_money_destination") {
     if (input === "1" || /^iyanju ?pay$/i.test(input)) {
       await saveWhatsAppSession(
-        supabase,
-        whatsappId,
-        customer.user_id,
-        "internal_recipient",
-        { destination: "iyanjupay" },
+        supabase, whatsappId, customer.user_id, "send-money",
+        "internal_recipient", { destination: "iyanjupay" },
       );
-
       return (
         "*Send to IyanjuPay wallet*\n\n" +
         "Enter the recipient's 8-digit IyanjuPay wallet ID."
@@ -619,11 +714,8 @@ async function handleSendMoneyConversation(
       }
 
       await saveWhatsAppSession(
-        supabase,
-        whatsappId,
-        customer.user_id,
-        "bank_selection",
-        { destination: "other_bank", banks },
+        supabase, whatsappId, customer.user_id, "send-money",
+        "bank_selection", { destination: "other_bank", banks },
       );
 
       return (
@@ -662,9 +754,7 @@ async function handleSendMoneyConversation(
     }
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
+      supabase, whatsappId, customer.user_id, "send-money",
       "internal_transfer_amount",
       {
         destination: "iyanjupay",
@@ -685,11 +775,8 @@ async function handleSendMoneyConversation(
     if (amount === null) return "Enter a valid transfer amount.\n\nExample: 5000";
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
-      "internal_transfer_narration",
-      { ...data, amount },
+      supabase, whatsappId, customer.user_id, "send-money",
+      "internal_transfer_narration", { ...data, amount },
     );
 
     return (
@@ -705,11 +792,8 @@ async function handleSendMoneyConversation(
     }
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
-      "internal_transfer_review",
-      { ...data, narration },
+      supabase, whatsappId, customer.user_id, "send-money",
+      "internal_transfer_review", { ...data, narration },
     );
 
     return (
@@ -731,15 +815,11 @@ async function handleSendMoneyConversation(
         "No money has been debited.\n\nDo not send your PIN in this chat."
       );
     }
-
     return "Reply CONFIRM to continue or CANCEL to stop.";
   }
 
   if (session.current_step === "bank_selection") {
-    const banks = Array.isArray(data.banks)
-      ? data.banks as WhatsAppBank[]
-      : [];
-
+    const banks = Array.isArray(data.banks) ? data.banks as WhatsAppBank[] : [];
     const normalized = input.toLowerCase().replace(/\s+/g, " ").trim();
 
     const exact = banks.filter(
@@ -761,7 +841,6 @@ async function handleSendMoneyConversation(
           "\n\nPlease type the full bank name."
         );
       }
-
       return (
         "I couldn't identify that bank.\n\n" +
         "Please type the full bank name, for example Access Bank or Zenith Bank."
@@ -771,9 +850,7 @@ async function handleSendMoneyConversation(
     const selectedBank = matches[0];
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
+      supabase, whatsappId, customer.user_id, "send-money",
       "bank_account_number",
       {
         destination: "other_bank",
@@ -787,7 +864,6 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_account_number") {
     const accountNumber = input.replace(/\s/g, "");
-
     if (!/^\d{10}$/.test(accountNumber)) {
       return "Please enter a valid 10-digit bank account number.";
     }
@@ -795,10 +871,7 @@ async function handleSendMoneyConversation(
     const result = await callWhatsAppBankGateway(
       whatsappId,
       "resolve_account",
-      {
-        account_number: accountNumber,
-        bank_code: data.bank_code,
-      },
+      { account_number: accountNumber, bank_code: data.bank_code },
     );
 
     const account = result.account;
@@ -812,9 +885,7 @@ async function handleSendMoneyConversation(
     }
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
+      supabase, whatsappId, customer.user_id, "send-money",
       "bank_transfer_amount",
       {
         destination: "other_bank",
@@ -835,17 +906,11 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_transfer_amount") {
     const amount = parseTransferAmount(input);
-
-    if (amount === null) {
-      return "Enter a valid transfer amount.\n\nExample: 5000";
-    }
+    if (amount === null) return "Enter a valid transfer amount.\n\nExample: 5000";
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
-      "bank_transfer_narration",
-      { ...data, amount },
+      supabase, whatsappId, customer.user_id, "send-money",
+      "bank_transfer_narration", { ...data, amount },
     );
 
     return (
@@ -856,17 +921,13 @@ async function handleSendMoneyConversation(
 
   if (session.current_step === "bank_transfer_narration") {
     const narration = /^skip$/i.test(input) ? "" : input;
-
     if (narration.length > 100) {
       return "Please keep the narration within 100 characters.";
     }
 
     await saveWhatsAppSession(
-      supabase,
-      whatsappId,
-      customer.user_id,
-      "bank_transfer_review",
-      { ...data, narration },
+      supabase, whatsappId, customer.user_id, "send-money",
+      "bank_transfer_review", { ...data, narration },
     );
 
     const amount = Number(data.amount);
@@ -892,17 +953,524 @@ async function handleSendMoneyConversation(
         "No money has been debited.\n\nDo not send your PIN in this chat."
       );
     }
-
     return "Reply CONFIRM to continue or CANCEL to stop.";
   }
 
   await deleteWhatsAppSession(supabase, whatsappId);
-
-  return (
-    "Your previous banking session could not be continued.\n\n" +
-    "Reply MENU and start again."
-  );
+  return "Your previous banking session could not be continued.\n\nReply MENU and start again.";
 }
+
+/* -------------------------- SERVICE FLOWS ------------------------- */
+
+async function startServiceConversation(
+  supabase: ReturnType<typeof adminClient>,
+  whatsappId: string,
+  userId: string,
+  service: string,
+): Promise<string> {
+  const result = await callWhatsAppServiceGateway(
+    whatsappId,
+    "billers",
+    service,
+  );
+
+  const billers = Array.isArray(result.billers) ? result.billers : [];
+
+  if (!billers.length) {
+    throw new Error("No active providers are currently available for this service.");
+  }
+
+  const data: SessionData = { billers };
+
+  if (service === "airtime" || service === "data" || service === "recharge-card") {
+    await saveWhatsAppSession(
+      supabase, whatsappId, userId, service, "network_selection", data,
+    );
+
+    return (
+      `*${service === "recharge-card" ? "Recharge Cards" : service === "airtime" ? "Buy Airtime" : "Buy Data"}*\n\n` +
+      "Select your mobile network:\n\n" +
+      listOptions(billers, "price") +
+      "\n\nReply with the option number or network name.\nReply CANCEL to stop."
+    );
+  }
+
+  if (service === "electricity") {
+    await saveWhatsAppSession(
+      supabase, whatsappId, userId, service, "provider_selection", data,
+    );
+
+    return (
+      "*Electricity Bill Payment*\n\n" +
+      "Select your electricity distribution company:\n\n" +
+      listOptions(billers) +
+      "\n\nReply with the option number or provider name.\nReply CANCEL to stop."
+    );
+  }
+
+  if (service === "cable") {
+    await saveWhatsAppSession(
+      supabase, whatsappId, userId, service, "provider_selection", data,
+    );
+
+    return (
+      "*Cable TV Subscription*\n\n" +
+      "Select your cable TV provider:\n\n" +
+      listOptions(billers) +
+      "\n\nReply with the option number or provider name.\nReply CANCEL to stop."
+    );
+  }
+
+  if (service === "education") {
+    await saveWhatsAppSession(
+      supabase, whatsappId, userId, service, "provider_selection", data,
+    );
+
+    return (
+      "*Education PINs*\n\n" +
+      "Select your examination provider:\n\n" +
+      listOptions(billers) +
+      "\n\nReply with the option number or provider name.\nReply CANCEL to stop."
+    );
+  }
+
+  throw new Error("This WhatsApp service is not supported.");
+}
+
+async function handleServiceConversation(
+  supabase: ReturnType<typeof adminClient>,
+  whatsappId: string,
+  incomingText: string,
+): Promise<string | null> {
+  const session = await getWhatsAppSession(supabase, whatsappId);
+
+  if (!session || !["airtime", "data", "electricity", "cable", "education", "recharge-card"].includes(session.service_type)) {
+    return null;
+  }
+
+  const customer = await getWhatsAppCustomer(supabase, whatsappId);
+
+  if (!customer || customer.user_id !== session.user_id) {
+    await deleteWhatsAppSession(supabase, whatsappId);
+    return "Your WhatsApp account link could not be verified. Please reconnect your account.";
+  }
+
+  const service = session.service_type;
+  const input = incomingText.trim();
+  const command = input.toLowerCase();
+  const data = (session.transaction_data ?? {}) as SessionData;
+
+  if (["cancel", "stop", "abort"].includes(command)) {
+    await deleteWhatsAppSession(supabase, whatsappId);
+    return "Your service session has been cancelled. No money was debited.";
+  }
+
+  if (["menu", "main menu", "restart"].includes(command)) {
+    await deleteWhatsAppSession(supabase, whatsappId);
+    return mainMenu(true);
+  }
+
+  if (session.current_step === "provider_selection" || session.current_step === "network_selection") {
+    const items = Array.isArray(data.billers) ? data.billers : [];
+    const selected = getChoice(input, items);
+
+    if (!selected) {
+      return "I couldn't identify that option. Please reply with one of the displayed option numbers or the full provider name.";
+    }
+
+    const selectedData = {
+      ...data,
+      provider_id: selected.id ?? selected.code ?? selected.biller_code,
+      provider_name: selected.name ?? selected.display_name ?? selected.provider_name ?? selected.provider,
+      provider_service: selected.provider_service,
+      network_name: selected.network_name ?? selected.name,
+      biller_code: selected.biller_code ?? selected.code ?? selected.id,
+    };
+
+    if (service === "airtime") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "phone_entry", selectedData,
+      );
+      return `*${selectedData.network_name} Airtime*\n\nEnter the phone number to receive the airtime.\n\nExample: 08012345678`;
+    }
+
+    if (service === "data" || service === "recharge-card") {
+      const result = await callWhatsAppServiceGateway(
+        whatsappId,
+        "catalog",
+        service,
+        {
+          provider_name: selectedData.provider_name,
+          network_name: selectedData.network_name,
+          biller_code: selectedData.biller_code,
+        },
+      );
+
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) throw new Error("No products are currently available for this network.");
+
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "plan_selection", { ...selectedData, items },
+      );
+
+      return (
+        `*${service === "data" ? "Available Data Plans" : "Available Recharge Card Denominations"}*\n\n` +
+        `${selectedData.network_name}\n\n` +
+        listOptions(items) +
+        "\n\nReply with the option number or exact plan name."
+      );
+    }
+
+    if (service === "electricity") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "meter_type_selection", selectedData,
+      );
+      return (
+        `*${selectedData.provider_name} Electricity*\n\n` +
+        "Select your meter type:\n\n1. Prepaid\n2. Postpaid\n\nReply 1 or 2."
+      );
+    }
+
+    if (service === "cable") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "smartcard_entry", selectedData,
+      );
+      return (
+        `*${selectedData.provider_name}*\n\n` +
+        "Enter your SmartCard / IUC number."
+      );
+    }
+
+    if (service === "education") {
+      const result = await callWhatsAppServiceGateway(
+        whatsappId,
+        "catalog",
+        service,
+        {
+          provider: selectedData.provider_name,
+          provider_name: selectedData.provider_name,
+          provider_service: selectedData.provider_service,
+          biller_code: selectedData.biller_code,
+        },
+      );
+
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) throw new Error("No examination PIN products are currently available.");
+
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "plan_selection", { ...selectedData, items },
+      );
+
+      return (
+        `*${selectedData.provider_name} PIN options*\n\n` +
+        listOptions(items) +
+        "\n\nReply with the option number or exact product name."
+      );
+    }
+  }
+
+  if (session.current_step === "phone_entry") {
+    if (!validPhone(input)) {
+      return "Enter a valid Nigerian phone number, for example 08012345678.";
+    }
+
+    const phone = input.replace(/[\s+()-]/g, "");
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "amount_entry", { ...data, phone },
+    );
+
+    return (
+      `Phone number: ${phone}\n\n` +
+      "Enter the airtime amount in naira. Minimum amount is ₦50."
+    );
+  }
+
+  if (session.current_step === "amount_entry") {
+    const amount = parseTransferAmount(input);
+    if (amount === null) return "Enter a valid amount in naira.";
+
+    if (service === "airtime" && amount < 50) {
+      return "The minimum airtime amount is ₦50. Enter another amount.";
+    }
+
+    if (service === "electricity" && amount < 100) {
+      return "Enter an electricity payment amount of at least ₦100.";
+    }
+
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "review", { ...data, amount },
+    );
+
+    if (service === "airtime") {
+      return amountReview("Airtime Purchase", { ...data, amount }, [
+        `Network: ${data.network_name}`,
+        `Phone: ${data.phone}`,
+      ]);
+    }
+
+    if (service === "electricity") {
+      return amountReview("Electricity Payment", { ...data, amount }, [
+        `Provider: ${data.provider_name}`,
+        `Customer: ${data.customer_name}`,
+        `Meter: ${data.meter_number}`,
+        `Meter type: ${data.meter_type}`,
+      ]);
+    }
+  }
+
+  if (session.current_step === "meter_type_selection") {
+    let meterType = "";
+
+    if (input === "1" || command === "prepaid") meterType = "prepaid";
+    if (input === "2" || command === "postpaid") meterType = "postpaid";
+
+    if (!meterType) return "Select your meter type by replying 1 for Prepaid or 2 for Postpaid.";
+
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "meter_entry", { ...data, meter_type: meterType },
+    );
+
+    return `You selected ${meterType.toUpperCase()}.\n\nEnter your meter number.`;
+  }
+
+  if (session.current_step === "meter_entry") {
+    if (!/^\d{6,20}$/.test(input.replace(/\s/g, ""))) {
+      return "Enter a valid meter number containing 6–20 digits.";
+    }
+
+    const result = await callWhatsAppServiceGateway(
+      whatsappId,
+      "verify_customer",
+      "electricity",
+      {
+        biller_code: data.biller_code,
+        provider: data.provider_id,
+        meter: input.replace(/\s/g, ""),
+        meter_type: data.meter_type,
+      },
+    );
+
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "amount_entry",
+      {
+        ...data,
+        meter_number: input.replace(/\s/g, ""),
+        customer_name: result.customer_name,
+        verified: true,
+      },
+    );
+
+    return (
+      "✅ *Meter verified successfully*\n\n" +
+      `Provider: ${data.provider_name}\n` +
+      `Customer: ${result.customer_name}\n` +
+      `Meter: ${input}\n` +
+      `Type: ${data.meter_type}\n\n` +
+      "Enter the amount you want to pay in naira."
+    );
+  }
+
+  if (session.current_step === "smartcard_entry") {
+    if (!/^\d{8,20}$/.test(input.replace(/\s/g, ""))) {
+      return "Enter a valid SmartCard / IUC number containing 8–20 digits.";
+    }
+
+    const smartcard = input.replace(/\s/g, "");
+    const result = await callWhatsAppServiceGateway(
+      whatsappId,
+      "verify_customer",
+      "cable",
+      {
+        provider_name: data.provider_name,
+        provider: data.provider_id,
+        biller_code: data.biller_code,
+        iuc: smartcard,
+      },
+    );
+
+    const catalogue = await callWhatsAppServiceGateway(
+      whatsappId,
+      "catalog",
+      "cable",
+      {
+        provider_name: data.provider_name,
+        provider: data.provider_id,
+        biller_code: data.biller_code,
+      },
+    );
+
+    const items = Array.isArray(catalogue.items) ? catalogue.items : [];
+    if (!items.length) throw new Error("No cable TV packages are currently available.");
+
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "plan_selection",
+      {
+        ...data,
+        smartcard_number: smartcard,
+        customer_name: result.customer_name,
+        verified: true,
+        items,
+      },
+    );
+
+    return (
+      "✅ *Cable TV customer verified*\n\n" +
+      `Provider: ${data.provider_name}\n` +
+      `Customer: ${result.customer_name}\n` +
+      `SmartCard / IUC: ${smartcard}\n\n` +
+      "*Available packages*\n\n" +
+      listOptions(items) +
+      "\n\nReply with the option number or package name."
+    );
+  }
+
+  if (session.current_step === "plan_selection") {
+    const items = Array.isArray(data.items) ? data.items : [];
+    const selected = getChoice(input, items);
+
+    if (!selected) {
+      return "I couldn't identify that package. Reply with one of the displayed option numbers or the exact package name.";
+    }
+
+    const planData = {
+      ...data,
+      plan_id: selected.id ?? selected.plan_id ?? selected.code,
+      plan_name: selected.name ?? selected.display_name,
+      plan_price: Number(selected.selling_price ?? selected.price ?? selected.amount ?? 0),
+      provider_price: Number(selected.provider_price ?? selected.providerPrice ?? 0),
+      denomination: selected.denomination ?? selected.value ?? null,
+    };
+
+    if (!Number.isFinite(planData.plan_price) || planData.plan_price <= 0) {
+      throw new Error("The selected package has an invalid price.");
+    }
+
+    if (service === "data") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "phone_entry", planData,
+      );
+      return (
+        `*${planData.plan_name}*\nPrice: ${formatNaira(planData.plan_price)}\n\n` +
+        "Enter the phone number that should receive this data plan."
+      );
+    }
+
+    if (service === "cable") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "cable_phone_entry", planData,
+      );
+      return (
+        `*${planData.plan_name}*\nPrice: ${formatNaira(planData.plan_price)}\n\n` +
+        "Enter the phone number associated with this subscription."
+      );
+    }
+
+    if (service === "education") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "quantity_entry", planData,
+      );
+      return (
+        `*${planData.plan_name}*\nUnit price: ${formatNaira(planData.plan_price)}\n\n` +
+        "Enter the quantity you want to purchase."
+      );
+    }
+
+    if (service === "recharge-card") {
+      await saveWhatsAppSession(
+        supabase, whatsappId, customer.user_id, service,
+        "quantity_entry", planData,
+      );
+      return (
+        `*${planData.plan_name}*\nUnit price: ${formatNaira(planData.plan_price)}\n\n` +
+        "Enter the number of recharge PINs you want."
+      );
+    }
+  }
+
+  if (session.current_step === "cable_phone_entry") {
+    if (!validPhone(input)) return "Enter a valid Nigerian phone number, for example 08012345678.";
+
+    const phone = input.replace(/[\s+()-]/g, "");
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "review", { ...data, phone, amount: data.plan_price },
+    );
+
+    return amountReview("Cable TV Subscription", { ...data, amount: data.plan_price }, [
+      `Provider: ${data.provider_name}`,
+      `Customer: ${data.customer_name}`,
+      `SmartCard / IUC: ${data.smartcard_number}`,
+      `Package: ${data.plan_name}`,
+      `Phone: ${phone}`,
+    ]);
+  }
+
+  if (session.current_step === "quantity_entry") {
+    if (!/^[1-9]\d{0,2}$/.test(input)) {
+      return "Enter a valid quantity between 1 and 999.";
+    }
+
+    const quantity = Number(input);
+    const amount = Number(data.plan_price) * quantity;
+
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
+      return "The total amount is invalid. Please enter a smaller quantity.";
+    }
+
+    await saveWhatsAppSession(
+      supabase, whatsappId, customer.user_id, service,
+      "review", { ...data, quantity, amount },
+    );
+
+    return amountReview(
+      service === "education" ? "Education PIN Purchase" : "Recharge Card Purchase",
+      { ...data, quantity, amount },
+      [
+        `Provider / Network: ${data.provider_name || data.network_name}`,
+        `Product: ${data.plan_name}`,
+        `Quantity: ${quantity}`,
+        `Unit price: ${formatNaira(Number(data.plan_price))}`,
+      ],
+    );
+  }
+
+  if (session.current_step === "review") {
+    if (/^confirm$/i.test(input)) {
+      return (
+        "✅ *Your transaction details have been confirmed.*\n\n" +
+        "The secure WhatsApp PIN Flow and purchase execution are not connected yet.\n\n" +
+        "No money has been debited and no provider request has been submitted.\n\n" +
+        "Do not send your wallet PIN in this chat.\n\n" +
+        "Reply MENU to return to the main menu."
+      );
+    }
+
+    if (/^edit$/i.test(input)) {
+      await deleteWhatsAppSession(supabase, whatsappId);
+      return "Your review has been closed. Reply MENU and select the service again to enter updated details.";
+    }
+
+    return "Reply CONFIRM to confirm these details or CANCEL to stop.";
+  }
+
+  await deleteWhatsAppSession(supabase, whatsappId);
+  return "Your service session could not be continued. Reply MENU and start again.";
+}
+
+/* --------------------------- MAIN ROUTER -------------------------- */
 
 async function handleIncomingText(
   supabase: ReturnType<typeof adminClient>,
@@ -912,13 +1480,16 @@ async function handleIncomingText(
   const normalizedInput = incomingText.trim();
   const command = normalizedInput.toLowerCase().replace(/\s+/g, " ").trim();
 
-  const activeConversation = await handleSendMoneyConversation(
-    supabase,
-    whatsappId,
-    normalizedInput,
+  // Existing sessions are handled before new menu selections.
+  const activeSendMoney = await handleSendMoneyConversation(
+    supabase, whatsappId, normalizedInput,
   );
+  if (activeSendMoney) return activeSendMoney;
 
-  if (activeConversation) return activeConversation;
+  const activeService = await handleServiceConversation(
+    supabase, whatsappId, normalizedInput,
+  );
+  if (activeService) return activeService;
 
   if (/^\d{8}$/.test(normalizedInput)) {
     return await handlePairingCode(supabase, whatsappId, normalizedInput);
@@ -1010,11 +1581,8 @@ async function handleIncomingText(
 
     if (selectedService.type === "send-money") {
       await saveWhatsAppSession(
-        supabase,
-        whatsappId,
-        customer.user_id,
-        "send_money_destination",
-        {},
+        supabase, whatsappId, customer.user_id, "send-money",
+        "send_money_destination", {},
       );
 
       return (
@@ -1024,8 +1592,10 @@ async function handleIncomingText(
       );
     }
 
-    return serviceHandoffMessage(
-      selectedService.label,
+    return await startServiceConversation(
+      supabase,
+      whatsappId,
+      customer.user_id,
       selectedService.type,
     );
   }
@@ -1038,6 +1608,8 @@ async function handleIncomingText(
     (customer ? "" : "\n\nSend LINK to connect your account.")
   );
 }
+
+/* ----------------------- WEBHOOK EVENT HANDLING ------------------- */
 
 function redactWebhookPayload(
   payload: Record<string, any>,
@@ -1165,6 +1737,8 @@ async function processIncomingMessages(
   return repliesSent;
 }
 
+/* ----------------------------- SERVER ----------------------------- */
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", {
@@ -1210,10 +1784,7 @@ Deno.serve(async (req: Request) => {
     if (!appSecret) {
       console.error("META_APP_SECRET is not configured.");
       return jsonResponse(
-        {
-          success: false,
-          error: "Webhook verification is unavailable",
-        },
+        { success: false, error: "Webhook verification is unavailable" },
         503,
       );
     }
@@ -1245,11 +1816,7 @@ Deno.serve(async (req: Request) => {
     try {
       const parsed = JSON.parse(rawBody);
 
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed)
-      ) {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("Invalid payload structure");
       }
 
@@ -1281,16 +1848,9 @@ Deno.serve(async (req: Request) => {
       .select("id");
 
     if (insertError) {
-      console.error(
-        "Webhook event persistence failed:",
-        insertError.message,
-      );
-
+      console.error("Webhook event persistence failed:", insertError.message);
       return jsonResponse(
-        {
-          success: false,
-          error: "Webhook event could not be stored",
-        },
+        { success: false, error: "Webhook event could not be stored" },
         503,
       );
     }
@@ -1315,12 +1875,8 @@ Deno.serve(async (req: Request) => {
           "Existing event lookup failed:",
           lookupError?.message,
         );
-
         return jsonResponse(
-          {
-            success: false,
-            error: "Webhook event status could not be checked",
-          },
+          { success: false, error: "Webhook event status could not be checked" },
           503,
         );
       }
@@ -1346,10 +1902,7 @@ Deno.serve(async (req: Request) => {
 
     if (!eventId) {
       return jsonResponse(
-        {
-          success: false,
-          error: "Webhook event ID is unavailable",
-        },
+        { success: false, error: "Webhook event ID is unavailable" },
         503,
       );
     }
@@ -1365,16 +1918,8 @@ Deno.serve(async (req: Request) => {
       .eq("processing_status", isNewEvent ? "pending" : "failed")
       .select("id");
 
-    if (
-      claimError ||
-      !claimed ||
-      claimed.length === 0
-    ) {
-      console.error(
-        "Webhook event claim failed:",
-        claimError?.message,
-      );
-
+    if (claimError || !claimed || claimed.length === 0) {
+      console.error("Webhook event claim failed:", claimError?.message);
       return jsonResponse({
         success: true,
         duplicate_delivery: true,
@@ -1383,10 +1928,7 @@ Deno.serve(async (req: Request) => {
     }
 
     try {
-      const repliesSent = await processIncomingMessages(
-        payload,
-        supabase,
-      );
+      const repliesSent = await processIncomingMessages(payload, supabase);
 
       const { error: completionError } = await supabase
         .from("whatsapp_webhook_events")
@@ -1398,11 +1940,7 @@ Deno.serve(async (req: Request) => {
         .eq("id", eventId);
 
       if (completionError) {
-        console.error(
-          "Event completion update failed:",
-          completionError.message,
-        );
-
+        console.error("Event completion update failed:", completionError.message);
         return jsonResponse(
           {
             success: false,
@@ -1423,10 +1961,7 @@ Deno.serve(async (req: Request) => {
         ? processingError.message
         : "Unknown message-processing error";
 
-      console.error(
-        "WhatsApp message processing failed:",
-        errorMessage,
-      );
+      console.error("WhatsApp message processing failed:", errorMessage);
 
       await supabase
         .from("whatsapp_webhook_events")
@@ -1437,10 +1972,7 @@ Deno.serve(async (req: Request) => {
         .eq("id", eventId);
 
       return jsonResponse(
-        {
-          success: false,
-          error: "WhatsApp message processing failed",
-        },
+        { success: false, error: "WhatsApp message processing failed" },
         503,
       );
     }
@@ -1448,10 +1980,7 @@ Deno.serve(async (req: Request) => {
     console.error("WhatsApp webhook receiver error:", error);
 
     return jsonResponse(
-      {
-        success: false,
-        error: "Webhook receiver failed",
-      },
+      { success: false, error: "Webhook receiver failed" },
       503,
     );
   }
